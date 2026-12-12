@@ -1,0 +1,28 @@
+# Indicative Master Roadmap
+
+This roadmap is provisional. Phases may be reordered, split, or combined as actual requirements and dependencies become clear. Only the current phase receives a detailed plan.
+
+| Phase | Focus | Status |
+|---|---|---|
+| 00 | Product Planning & Engineering Foundation | Closed |
+| 01 | Application Foundation & My Workspace | Accepted for local development |
+| 02 | Fusion IAM | Active |
+| 03 | Academic Management | Planned |
+| 04 | Admissions CRM | Planned |
+| 05 | Student Management | Planned |
+| 06 | Faculty & HOD Workspaces | Planned |
+| 07 | Examination Management | Planned |
+| 08 | Fusion Finance | Planned |
+| 09 | Student & Parent Portals | Planned |
+| 10 | Institutional Operations | Planned |
+| 11 | Reports, Analytics & Integrations | Planned |
+| 12 | Production Readiness & Deployment | Planned |
+
+## Current phase status
+
+Phase 00 is closed. Phase 01 was accepted for local development. See the [Fusion IAM plan](phases/phase-02/PLAN.md) and [handoff](../HANDOFF.md) for the Stage 02.1 checkpoint.
+
+## Progressive planning rules
+
+- Reassess sequencing based on real dependencies when a phase becomes active.
+- Follow the [progressive planning policy](../AGENDA.md#progressive-planning-policy) for phase kickoff, implementation agreement, review, and closure.

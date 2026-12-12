@@ -1,0 +1,33 @@
+{
+  "name": "great-erp",
+  "private": true,
+  "packageManager": "pnpm@12.28.0",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @great/database build && concurrently -k -n api,web \"pnpm --filter @great/api dev\" \"pnpm --filter @great/web dev\"",
+    "build": "pnpm -r --if-present build",
+    "typecheck": "pnpm --filter @great/database build && pnpm -r --if-present typecheck",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "pnpm --filter @great/database build && vitest run",
+    "test:browser": "pnpm build && node scripts/stage-01.3-browser.mjs",
+    "db:generate": "pnpm --filter @great/database db:generate",
+    "db:migrate": "pnpm --filter @great/database db:migrate"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@eslint/js": "^9.0.0",
+    "@types/node": "^24.0.0",
+    "concurrently": "^9.0.0",
+    "eslint": "^9.0.0",
+    "globals": "^16.0.0",
+    "playwright": "^1.66.0",
+    "prettier": "^3.0.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.0.0",
+    "vitest": "^4.1.12"
+  }
+}

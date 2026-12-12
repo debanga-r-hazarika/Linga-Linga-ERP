@@ -1,0 +1,10 @@
+packages:
+  - apps/*
+  - packages/*
+# Drizzle Kit belongs to the database tooling package. The API uses the
+# runtime adapter and does not need Better Auth's optional CLI peer.
+overrides:
+  "better-auth@1.7.30>drizzle-kit": "-"
+allowBuilds:
+  "@scarf/scarf": false
+  esbuild: true
