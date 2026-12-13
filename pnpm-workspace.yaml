@@ -5,6 +5,9 @@ packages:
 # runtime adapter and does not need Better Auth's optional CLI peer.
 overrides:
   "better-auth@1.7.30>drizzle-kit": "-"
+  "exceljs@4.4.0>unzipper": "0.12.5"
+  "exceljs@4.4.0>uuid": "11.1.1"
+  "archiver-utils>glob": "14.0.6"
 allowBuilds:
   "@scarf/scarf": false
   esbuild: true

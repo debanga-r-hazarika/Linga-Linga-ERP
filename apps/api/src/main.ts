@@ -47,6 +47,10 @@ async function bootstrap() {
   );
   const server = app.getHttpAdapter().getInstance();
   const authDatabase = app.get(DatabaseService).connection;
+  server.addHook("onRoute", (route) => {
+    if (route.method === "POST" && route.url.startsWith("/api/iam/bulk/"))
+      route.bodyLimit = 2_500_000;
+  });
   server.addHook("onRequest", (request, reply, done) => {
     reply.header("x-request-id", request.id);
     done();
@@ -67,14 +71,15 @@ async function bootstrap() {
   });
   app.setGlobalPrefix("api");
   app.enableCors({ origin: settings.frontendOrigin, credentials: true });
+  const authorization = app.get(AuthorizationService);
   const { authenticate } = registerAuthentication(
     server,
     authDatabase,
     authentication,
+    Date.now,
+    authorization.config,
   );
-  app
-    .get(AuthorizationService)
-    .bindAuthentication(authenticate, authentication);
+  authorization.bindAuthentication(authenticate, authentication);
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,

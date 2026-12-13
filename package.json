@@ -13,7 +13,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "pnpm --filter @great/database build && vitest run",
-    "test:browser": "pnpm build && node scripts/stage-01.3-browser.mjs",
+    "test:browser": "pnpm build && node scripts/stage-01.3-browser.mjs && node scripts/stage-02.2-browser.mjs && node scripts/stage-02.3-browser.mjs && node scripts/stage-02.4-browser.mjs && node scripts/stage-02.5-browser.mjs",
+    "test:iam": "pnpm build && node scripts/stage-02.2-http.mjs && node scripts/stage-02.3-http.mjs && node scripts/stage-02.4-http.mjs && node scripts/stage-02.5-http.mjs",
     "db:generate": "pnpm --filter @great/database db:generate",
     "db:migrate": "pnpm --filter @great/database db:migrate"
   },

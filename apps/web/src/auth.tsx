@@ -60,7 +60,7 @@ async function request<T>(
 function clearAccount(client: QueryClient) {
   client.removeQueries({ predicate: (query) => query.queryKey[0] !== "auth" });
 }
-function observeFailure(client: QueryClient, error: unknown) {
+export function observeFailure(client: QueryClient, error: unknown) {
   if (error instanceof AuthError && error.status === 401) {
     clearAccount(client);
     client.setQueryData(sessionKey, null);

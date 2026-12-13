@@ -1,0 +1,1 @@
+CREATE INDEX "iam_temporary_grantor" ON "iam_access_assignment" USING btree ("granted_by","starts_at") WHERE "iam_access_assignment"."source_assignment_id" is not null;

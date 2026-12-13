@@ -15,6 +15,27 @@
       "when": 1797113183815,
       "tag": "0001_iam_foundation",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797115409787,
+      "tag": "0002_user_directory",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797118204504,
+      "tag": "0003_access_operations",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797162594674,
+      "tag": "0004_iam_bulk_operations",
+      "breakpoints": true
     }
   ]
 }

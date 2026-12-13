@@ -15,7 +15,7 @@
 - Respect the active phase boundary. Do not make detailed plans for future phases or begin work outside the approved scope.
 - Keep development-only capabilities separate from production configuration and protect real secrets.
 - Use the minimum practical number of implementation prompts. Group related end-to-end work and split only when scope, dependencies, or a meaningful review boundary warrant it.
-- Apply [DESIGN.md](DESIGN.md) throughout implementation. Treat usability and responsiveness as acceptance criteria for each user-facing change.
+- Apply [DESIGN.md](DESIGN.md) (the authoritative Crimson Chancellor UI/UX and design-system specification) throughout implementation. Treat usability and responsiveness as acceptance criteria for each user-facing change.
 - Every implementation task checks whether production deployment requirements were introduced, changed, or removed and updates existing entries in [docs/PRODUCTION_CHECKLIST.md](docs/PRODUCTION_CHECKLIST.md) when needed.
 - Preserve unrelated changes and avoid conflicting concurrent edits. If interrupted, record enough evidence for another agent to resume safely.
 - This file is canonical across coding agents. Any necessary agent-specific instruction file should be minimal and reference it.

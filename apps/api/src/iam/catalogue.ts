@@ -265,9 +265,13 @@ const analyst = [
   "iam.bulk.onboard",
   "iam.assignment.grant",
 ] satisfies BuiltinEntitlement[];
-const baselineEntitlements = Object.keys(entitlementCatalogue).filter(
-  (id) => registry.get(id)?.defaultEligible,
-);
+export const requiredBaselinePermissions = [
+  "workspace.home.view",
+  "account.profile.view",
+  "account.password.change",
+  "account.session.view",
+  "account.session.revoke",
+] as const satisfies readonly BuiltinEntitlement[];
 const title = (category: string) =>
   category[0]!.toUpperCase() + category.slice(1);
 export const baselineId = (category: IdentityCategory) => "base." + category;
@@ -281,7 +285,7 @@ export const systemProfiles: ReadonlyMap<string, SystemProfile> = new Map(
       kind: "baseline",
       eligibleCategories: [category],
       policy: "default_only",
-      entitlementIds: baselineEntitlements,
+      entitlementIds: requiredBaselinePermissions,
     })),
     ...(
       [
@@ -351,7 +355,14 @@ export function validateProfile(
       profile.kind !== system.kind ||
       profile.policy !== system.policy ||
       !sameMembers(profile.eligibleCategories, system.eligibleCategories) ||
-      !sameMembers(profile.entitlementIds, system.entitlementIds)
+      (system.kind === "baseline"
+        ? !requiredBaselinePermissions.every((id) =>
+            profile.entitlementIds.includes(id),
+          ) ||
+          !profile.entitlementIds.every((id) =>
+            supportsDefaultAccess(catalogue.get(id)),
+          )
+        : !sameMembers(profile.entitlementIds, system.entitlementIds))
     )
       return false;
   } else if (

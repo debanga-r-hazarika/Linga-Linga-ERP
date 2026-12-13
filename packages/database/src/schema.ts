@@ -4,8 +4,11 @@ import {
   check,
   foreignKey,
   index,
+  integer,
+  jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -134,6 +137,8 @@ export const identity = pgTable(
   (t) => [
     index("identity_person").on(t.personId),
     index("identity_category_user").on(t.category, t.userId),
+    index("identity_category_state_user").on(t.category, t.state, t.userId),
+    index("identity_name_order").on(sql`lower(${t.displayName})`, t.userId),
     unique().on(t.userId, t.state, t.synthetic),
   ],
 );
@@ -235,6 +240,9 @@ export const accessAssignment = pgTable(
       .where(sql`${t.revokedAt} is null`),
     index("iam_assignment_profile").on(t.profileId),
     index("iam_assignment_source").on(t.sourceAssignmentId),
+    index("iam_temporary_grantor")
+      .on(t.grantedBy, t.startsAt)
+      .where(sql`${t.sourceAssignmentId} is not null`),
     check(
       "iam_assignment_period",
       sql`${t.expiresAt} is null or ${t.expiresAt} > ${t.startsAt}`,
@@ -349,5 +357,63 @@ export const iamHistory = pgTable(
     index("iam_history_time").on(t.occurredAt, t.id),
     index("iam_history_account").on(t.targetAccountId, t.occurredAt),
     index("iam_history_profile").on(t.targetProfileId, t.occurredAt),
+  ],
+);
+
+export const iamBatch = pgTable(
+  "iam_batch",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    actorId: text("actor_id")
+      .notNull()
+      .references(() => identity.userId),
+    operation: text().notNull(),
+    status: text().notNull().default("ready"),
+    settings: jsonb().notNull(),
+    selection: jsonb(),
+    source: text().notNull(),
+    createdAt: time("created_at").notNull().defaultNow(),
+    expiresAt: time("expires_at").notNull(),
+    completedAt: time("completed_at"),
+    leaseUntil: time("lease_until"),
+    lease: uuid(),
+    retryOf: uuid("retry_of").references((): AnyPgColumn => iamBatch.id),
+    protectedChange: boolean("protected_change").notNull().default(false),
+  },
+  (t) => [
+    index("iam_batch_actor_created").on(t.actorId, t.createdAt, t.id),
+    check(
+      "iam_batch_status",
+      sql`${t.status} in ('ready','processing','completed','completed_with_errors','interrupted')`,
+    ),
+    check(
+      "iam_batch_operation",
+      sql`${t.operation} in ('create','update','grant','revoke','reset','suspend','deactivate')`,
+    ),
+  ],
+);
+
+export const iamBatchRow = pgTable(
+  "iam_batch_row",
+  {
+    batchId: uuid("batch_id")
+      .notNull()
+      .references(() => iamBatch.id),
+    number: integer().notNull(),
+    input: jsonb(),
+    status: text().notNull(),
+    code: text(),
+    targetAccountId: text("target_account_id").references(
+      () => identity.userId,
+    ),
+    resultReference: text("result_reference"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.batchId, t.number] }),
+    index("iam_batch_row_status").on(t.batchId, t.status, t.number),
+    check(
+      "iam_batch_row_status",
+      sql`${t.status} in ('ready','invalid','skipped','succeeded','failed')`,
+    ),
   ],
 );

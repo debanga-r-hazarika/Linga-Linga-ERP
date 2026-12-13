@@ -9,6 +9,15 @@ import {
 } from "@nestjs/common";
 import { createDatabase } from "@great/database";
 import { AuthorizationService } from "./iam/authority.js";
+import { UserManagementController } from "./iam/user-management.controller.js";
+import { UserManagementService } from "./iam/user-management.js";
+import { AccessManagementController } from "./iam/access-management.controller.js";
+import { AccessProfilesService } from "./iam/access-profiles.js";
+import { AccessAssignmentsService } from "./iam/access-assignments.js";
+import { BulkController } from "./iam/bulk.controller.js";
+import { IamWorkspaceController } from "./iam/workspace.controller.js";
+import { IamWorkspaceService } from "./iam/workspace.js";
+import { BulkService } from "./iam/bulk.js";
 @Injectable()
 export class DatabaseService implements OnApplicationShutdown {
   readonly connection = createDatabase(process.env.DATABASE_URL!);
@@ -37,14 +46,71 @@ export class HealthController {
   }
 }
 @Module({
-  controllers: [HealthController],
+  controllers: [
+    HealthController,
+    UserManagementController,
+    AccessManagementController,
+    BulkController,
+    IamWorkspaceController,
+  ],
   providers: [
     DatabaseService,
+    {
+      provide: IamWorkspaceService,
+      inject: [DatabaseService, AuthorizationService],
+      useFactory: (db: DatabaseService, auth: AuthorizationService) =>
+        new IamWorkspaceService(db.connection.db, auth),
+    },
+    {
+      provide: BulkService,
+      inject: [
+        DatabaseService,
+        AuthorizationService,
+        UserManagementService,
+        AccessAssignmentsService,
+      ],
+      useFactory: (
+        database: DatabaseService,
+        authorization: AuthorizationService,
+        users: UserManagementService,
+        assignments: AccessAssignmentsService,
+      ) =>
+        new BulkService(
+          database.connection.db,
+          authorization,
+          users,
+          assignments,
+        ),
+    },
     {
       provide: AuthorizationService,
       inject: [DatabaseService],
       useFactory: (database: DatabaseService) =>
         new AuthorizationService(database.connection.db),
+    },
+    {
+      provide: UserManagementService,
+      inject: [DatabaseService, AuthorizationService],
+      useFactory: (
+        database: DatabaseService,
+        authorization: AuthorizationService,
+      ) => new UserManagementService(database.connection.db, authorization),
+    },
+    {
+      provide: AccessProfilesService,
+      inject: [DatabaseService, AuthorizationService],
+      useFactory: (
+        database: DatabaseService,
+        authorization: AuthorizationService,
+      ) => new AccessProfilesService(database.connection.db, authorization),
+    },
+    {
+      provide: AccessAssignmentsService,
+      inject: [DatabaseService, AuthorizationService],
+      useFactory: (
+        database: DatabaseService,
+        authorization: AuthorizationService,
+      ) => new AccessAssignmentsService(database.connection.db, authorization),
     },
   ],
   exports: [AuthorizationService],

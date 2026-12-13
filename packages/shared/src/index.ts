@@ -9,7 +9,16 @@ export type CurrentIdentity = {
   displayName: string;
   category: IdentityCategory;
   state: "active" | "suspended" | "deactivated";
+  iamOverview?: boolean;
+  userAccess?: boolean;
+  activityHistory?: boolean;
+  userManagement?: boolean;
+  accessProfiles?: boolean;
+  accessAssignments?: boolean;
+  bulkOperations?: boolean;
 };
+
+export type * from "./user-management.js";
 export type {
   DomainScopeType,
   IdentityCategory,
@@ -17,3 +26,6 @@ export type {
   ResourceScope,
 } from "./iam.js";
 import type { IdentityCategory } from "./iam.js";
+export type * from "./bulk.js";
+
+export type * from "./iam-workspace.js";

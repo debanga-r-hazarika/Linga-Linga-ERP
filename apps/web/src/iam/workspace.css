@@ -1,0 +1,355 @@
+/* Fusion IAM — Workspace, Overview, Effective Access & Activity Styles */
+
+.iam-workspace-header .iam-back {
+  margin-bottom: 6px;
+}
+
+.iam-workspace-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.iam-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 0;
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.iam-metrics > div {
+  padding: 12px 14px 4px 0;
+  border-right: 1px solid var(--border);
+  margin-right: 14px;
+}
+
+.iam-metrics > div:last-child {
+  border-right: 0;
+  margin-right: 0;
+  padding-right: 0;
+}
+
+.iam-metrics dt,
+.iam-result-note,
+.iam-account-state {
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+}
+
+.iam-metrics dd {
+  font-size: 24px;
+  line-height: 30px;
+  font-weight: 600;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  margin-top: 4px;
+}
+
+.iam-metric-list,
+.iam-action-list,
+.iam-inline-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.iam-metric-list li,
+.iam-action-list a {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.iam-metric-list strong {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.iam-action-list a {
+  color: var(--primary);
+  font-weight: 600;
+  text-decoration: none;
+  transition: background-color var(--duration-state) var(--ease-state);
+}
+
+.iam-action-list a:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.iam-metric-list li:last-child,
+.iam-action-list li:last-child a {
+  border-bottom: 0;
+}
+
+.iam-number {
+  text-align: right !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.iam-panel-heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.iam-panel-heading h2 {
+  margin: 0;
+}
+
+.iam-view-nav {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  gap: 4px 18px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.iam-view-nav :is(a, button) {
+  padding: 10px 2px;
+  border-bottom: 2px solid transparent;
+  min-height: 42px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  text-decoration: none;
+  white-space: nowrap;
+  flex: none;
+  transition:
+    color var(--duration-state) var(--ease-state),
+    border-color var(--duration-state) var(--ease-state);
+}
+
+.iam-view-nav [aria-current] {
+  color: var(--primary);
+  border-bottom-color: var(--primary);
+  font-weight: 600;
+}
+
+.iam-workspace-filters {
+  display: flex;
+  gap: 10px 12px;
+  flex-wrap: wrap;
+  align-items: flex-end;
+}
+
+.iam-workspace-filters .field {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.iam-workspace-filters .field:has(input[type="search"]) {
+  flex: 1 1 240px;
+}
+
+.iam-workspace-filters :is(input, select) {
+  max-width: 100%;
+}
+
+.iam-workspace-filters .field:has(select) {
+  max-width: min(100%, 300px);
+}
+
+.iam-workspace-subfilters {
+  border-top: 1px solid var(--border);
+  background: var(--surface-container-low);
+}
+
+.iam-filter-details[open] {
+  flex-basis: 100%;
+  padding-top: 6px;
+}
+
+.iam-filter-details summary,
+.iam-source-disclosure summary {
+  color: var(--primary);
+  cursor: pointer;
+  padding-block: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.iam-result-note {
+  padding: 8px 16px 12px;
+  font-size: 12.5px;
+}
+
+.iam-workspace-scroll {
+  overflow-x: auto;
+  min-width: 0;
+}
+
+.iam-workspace-scroll th,
+.iam-workspace-scroll td {
+  vertical-align: top;
+  min-width: 80px;
+}
+
+.iam-workspace-scroll small {
+  display: block;
+  color: var(--muted-foreground);
+  margin-top: 2px;
+  font-weight: 400;
+  font-size: 12px;
+}
+
+.iam-workspace-scroll th[scope="row"] {
+  font-weight: 600;
+}
+
+.iam-workspace-scroll .iam-table tr:hover td {
+  background: var(--surface-container-low);
+}
+
+.iam-group-row {
+  background: var(--surface-container-low);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.iam-workspace-pager {
+  justify-content: space-between;
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.iam-workspace-pager > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.iam-workspace-pager span,
+.iam-account-state {
+  font-size: 12.5px;
+}
+
+.iam-account-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.iam-tree {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-DEFAULT);
+  padding: 14px 16px;
+  background: var(--surface-container-lowest);
+}
+
+.dark .iam-tree {
+  background: var(--card);
+}
+
+.iam-tree details {
+  margin: 8px 0 0 6px;
+  padding-left: 14px;
+  border-left: 2px solid var(--border);
+}
+
+.iam-tree details[open] {
+  border-left-color: var(--primary);
+}
+
+.iam-tree summary {
+  cursor: pointer;
+  min-height: 36px;
+  padding-block: 6px;
+  font-size: 13.5px;
+}
+
+.iam-tree summary span {
+  margin-left: 8px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.iam-tree-branch {
+  padding: 4px 0 6px 10px;
+}
+
+.iam-tree ul {
+  margin: 6px 0 8px 18px;
+  font-size: 13px;
+}
+
+.iam-inline-list li + li {
+  margin-top: 6px;
+}
+
+.iam-facts {
+  display: grid;
+  grid-template-columns: minmax(120px, max-content) minmax(0, 1fr);
+  gap: 10px 20px;
+}
+
+.iam-facts dt {
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.iam-facts dd {
+  margin: 0;
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.iam-capitalize {
+  text-transform: capitalize;
+}
+
+@media (max-width: 850px) {
+  .iam-workspace-grid {
+    grid-template-columns: 1fr;
+  }
+  .iam-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .iam-metrics > div {
+    border-right: 0;
+    margin-right: 0;
+    padding: 10px 8px;
+  }
+}
+
+.iam-workspace-column {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.iam-workspace-filters input[type="search"],
+.iam-workspace-filters input[type="date"] {
+  min-height: 36px;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--input);
+  border-radius: var(--radius-DEFAULT);
+  color: var(--foreground);
+  background: var(--surface-container-lowest);
+  font-size: 13px;
+}
+
+@media (max-width: 767px) {
+  .iam-workspace-filters input[type="search"],
+  .iam-workspace-filters input[type="date"] {
+    min-height: 44px;
+  }
+  .iam-view-nav :is(a, button) {
+    min-height: 44px;
+  }
+}

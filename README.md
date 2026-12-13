@@ -30,8 +30,26 @@ Run `pnpm test` from the root with the dedicated local `linga_great_erp_dev` con
 
 Run `pnpm test:browser` with Microsoft Edge and the dedicated local PostgreSQL connection available. The browser suite checks the production build with an isolated schema and saves credential-free screenshots in the ignored `.tools/stage-01.3/` directory.
 
+User Management is available under Fusion IAM for authorized accounts. Apply `pnpm db:migrate` for the directory indexes. Use `pnpm test:iam` for scoped HTTP workflows and the representative directory benchmark. `pnpm test:browser` also exercises the production-build User Management interface and stores its screenshots in the ignored `.tools/stage-02.2/` directory.
+
+Authorized operators can use Access Profiles, Default Access and Access Assignments. Temporary Access is available in My Profile. The live catalogue reserves the existing account permissions and currently has no delegable permissions. The test harness registers optional baseline and programme permissions only in isolated fixtures. Stage 02.3 browser screenshots are saved in `.tools/stage-02.3/`.
+
+Bulk Operations adds Excel templates, review, processing and results for seven IAM operations. User Management supports selecting a page, selecting accounts across pages, and selecting the current filter population. Authorized operators can also export a selected, filtered or authorized directory. Apply `pnpm db:migrate` for the batch tables. Download a new template for each operation and store identifiers as text in Excel. Review ready records, explicitly exclude invalid records and confirm the consequences to start processing.
+
+Workbook uploads accept the current versioned `.xlsx` template with up to 700 KB compressed, 12 MiB expanded, three worksheets and 10,000 input records. The directory export uses the same 10,000-record bound. Narrow filters for larger populations. Password workbooks require an individual temporary password per account. The API keeps ready password input in process memory for up to 15 minutes before confirmation and drops it as records are processed. Keep those files private and use the institution’s approved credential delivery process.
+
+Successful row outcomes and IAM mutations commit together. A batch that loses its worker is shown as interrupted when its lease expires. Use its retry action to review eligible unfinished records again. Password-bearing retries require the relevant workbook again. Run `pnpm test:iam` for the compiled API suites and `pnpm test:browser` for browser checks. Stage 02.4 screenshots are saved in `.tools/stage-02.4/`.
+
 Phase 01 was accepted for local development. See [the Stage 01.4 report](docs/phases/phase-01/01.4-COMPLETION.md) for the isolated backup and restore exercise and outstanding deployment checks.
 
-Public branding and institutional defaults are in `apps/web/src/institution.ts`. The sign-in palette is in `apps/web/src/index.css`, and the default favicon is in `apps/web/public`. Appearance and sidebar preferences are browser-local. The API binds to loopback and a production deployment needs a suitable local reverse proxy. See [docs/PRODUCTION_CHECKLIST.md](docs/PRODUCTION_CHECKLIST.md).
+Public branding, institutional defaults, sign-in emblem, and optional `themeOverrides` are in `apps/web/src/institution.ts`. Canonical Crimson Chancellor tokens and Tailwind theme definitions are in `apps/web/src/index.css`, and the default favicon is in `apps/web/public/favicon.svg`. Appearance and sidebar preferences are browser-local. The API binds to loopback and a production deployment needs a suitable local reverse proxy. See [docs/PRODUCTION_CHECKLIST.md](docs/PRODUCTION_CHECKLIST.md).
 
 See [AGENDA.md](AGENDA.md), [DESIGN.md](DESIGN.md), and [AGENTS.md](AGENTS.md) for product, design and working guidance.
+
+### Fusion IAM workspace
+
+Open `/iam` to reach the first authorized Fusion IAM destination, with Overview preferred. Use User Access to inspect effective and historical access on a single account or to look up recipients by profile or permission. Activity History shows scoped operational events and details from the existing history store.
+
+Use unique temporary passwords in bulk workbooks. Reusing one is allowed with a warning, and each recipient must change it at first sign-in. Interrupted batches with successful rows or linked retries are retained. Eligible incomplete batch deletions appear in Activity History.
+
+Run `node scripts/stage-02.5-http.mjs` and `node scripts/stage-02.5-browser.mjs` after `pnpm build` to verify the new workspaces with isolated local fixtures. Browser evidence is saved to `.tools/stage-02.5/`.

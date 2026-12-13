@@ -580,6 +580,39 @@ it("migrates legacy credentials and verifies IAM isolation, authority and query 
       grantDevelopmentSuperuser(database, env),
     ]);
     expect((await get("admin"))?.superuser).toBe(true);
+    const appointmentScope = {
+      type: "institution",
+      targetCategories: ["staff"],
+    } as const;
+    for (const profileId of ["iam.manager", "iam.analyst"]) {
+      await expect(
+        withAuthority("admin", (authority) =>
+          authority.assertAssignment("other", profileId, appointmentScope),
+        ),
+      ).resolves.toMatchObject({ id: profileId });
+      await expect(
+        withAuthority("manager", (authority) =>
+          authority.assertAssignment("other", profileId, appointmentScope),
+        ),
+      ).rejects.toThrow("Access denied");
+      const assignment = await grant("other", profileId, {
+        targets: ["staff"],
+      });
+      await expect(
+        withAuthority("admin", (authority) =>
+          authority.assertRevocation(assignment),
+        ),
+      ).resolves.toMatchObject({ profileId });
+      await expect(
+        withAuthority("manager", (authority) =>
+          authority.assertRevocation(assignment),
+        ),
+      ).rejects.toThrow("Access denied");
+      await query(
+        "update iam_access_assignment set revoked_at=now() where id=$1",
+        [assignment],
+      );
+    }
     expect((await get("admin"))?.has(examination)).toBe(true);
     expect((await get("admin"))?.has("missing.module.read")).toBe(false);
     expect(

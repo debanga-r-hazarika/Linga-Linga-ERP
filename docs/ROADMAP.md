@@ -20,7 +20,7 @@ This roadmap is provisional. Phases may be reordered, split, or combined as actu
 
 ## Current phase status
 
-Phase 00 is closed. Phase 01 was accepted for local development. See the [Fusion IAM plan](phases/phase-02/PLAN.md) and [handoff](../HANDOFF.md) for the Stage 02.1 checkpoint.
+Phase 00 is closed. Phase 01 and Stages 02.1 through 02.4 were accepted for first-revision local development. Fusion IAM visual acceptance is provisional. Stage 02.5 completes the IAM workspace destinations and brings them to the owner review checkpoint. See the [Fusion IAM plan](phases/phase-02/PLAN.md) and [handoff](../HANDOFF.md).
 
 ## Progressive planning rules
 

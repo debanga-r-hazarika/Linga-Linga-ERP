@@ -1,31 +1,51 @@
+import { KeyRound } from "lucide-react";
 import { useState } from "react";
 import { useAuthentication } from "../auth";
-import { Button, Feedback } from "../components/ui";
 import { PasswordForm } from "../components/password-form";
+import { Badge, Button, Feedback } from "../components/ui";
+import { institution } from "../institution";
 import { AuthLayout } from "./auth-layout";
 
 export default function InitialPassword() {
   const { signOut, transitioning } = useAuthentication();
   const [error, setError] = useState(false);
+
   return (
     <AuthLayout>
-      <div className="auth-heading">
-        <h1>Change your temporary password</h1>
-        <p>
-          Choose a new password to replace the temporary one issued by your
-          institution. You’ll sign in again after updating it.
+      <header className="flex flex-col gap-1.5">
+        <Badge
+          variant="neutral"
+          className="w-fit text-primary bg-surface-container-low"
+        >
+          <KeyRound size={11} strokeWidth={1.75} aria-hidden="true" />
+          <span>Temporary Password</span>
+        </Badge>
+        <h1 className="font-display text-[26px] leading-[32px] lg:text-[30px] lg:leading-[36px] tracking-[-0.015em] text-foreground font-normal">
+          {institution.copy.resetPasswordHeading}
+        </h1>
+        <p className="text-[13px] leading-[19px] text-muted-foreground">
+          {institution.copy.resetPasswordDescription}
         </p>
-      </div>
+      </header>
+
       <PasswordForm initial />
-      {error && <Feedback>We couldn’t sign you out. Try again.</Feedback>}
-      <Button
-        variant="quiet"
-        className="auth-sign-out"
-        disabled={transitioning}
-        onClick={() => void signOut().catch(() => setError(true))}
-      >
-        Sign out
-      </Button>
+
+      {error && (
+        <Feedback className="mb-0">
+          We couldn’t sign you out. Try again.
+        </Feedback>
+      )}
+
+      <div className="pt-2 border-t border-border flex justify-start">
+        <Button
+          variant="quiet"
+          size="sm"
+          disabled={transitioning}
+          onClick={() => void signOut().catch(() => setError(true))}
+        >
+          Sign out
+        </Button>
+      </div>
     </AuthLayout>
   );
 }

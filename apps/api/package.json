@@ -23,11 +23,14 @@
     "class-validator": "^0.14.0",
     "dotenv": "^16.4.0",
     "drizzle-orm": "0.45.2",
+    "exceljs": "4.4.0",
     "fastify": "5.12.8",
     "reflect-metadata": "^0.2.2",
-    "rxjs": "^7.8.0"
+    "rxjs": "^7.8.0",
+    "yauzl": "3.4.0"
   },
   "devDependencies": {
+    "@types/yauzl": "^3.4.0",
     "tsx": "^4.0.0"
   }
 }

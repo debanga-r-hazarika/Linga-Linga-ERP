@@ -3,7 +3,7 @@ import {
   UnauthorizedException,
   ConflictException,
 } from "@nestjs/common";
-import { and, countDistinct, eq, sql } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import {
   accessAssignment,
   accessProfile,
@@ -25,6 +25,7 @@ import type {
 import type { FastifyRequest } from "fastify";
 import type { registerAuthentication } from "../auth/routes.js";
 import {
+  baselineId,
   supportsDefaultAccess,
   type BuiltinEntitlement,
   validateProfile,
@@ -46,7 +47,7 @@ type Database = ReturnType<typeof createDatabase>["db"];
 type Transaction = DatabaseTransaction;
 type Authenticate = ReturnType<typeof registerAuthentication>["authenticate"];
 
-type AccountMutation = Extract<
+export type AccountMutation = Extract<
   BuiltinEntitlement,
   | "iam.account.update"
   | "iam.account.reset-password"
@@ -54,7 +55,7 @@ type AccountMutation = Extract<
   | "iam.account.reactivate"
   | "iam.account.deactivate"
 >;
-type IamMutation =
+export type IamMutation =
   | AccountMutation
   | Extract<
       BuiltinEntitlement,
@@ -67,14 +68,83 @@ type IamMutation =
       | "iam.delegation.manage"
       | "iam.bulk.onboard"
       | "iam.bulk.manage"
+      | "iam.export.run"
     >;
+export type BulkMutation = {
+  verify(authority: AdministrativeAuthority, tx: Transaction): Promise<void>;
+  complete(
+    tx: Transaction,
+    result: unknown,
+    history: HistoryTarget,
+  ): Promise<void>;
+};
 type HistoryTarget = {
   targetAccountId?: string;
   targetProfileId?: string;
   reasonCode?:
     "operator_request" | "institutional_change" | "access_review" | "recovery";
   affectedAccounts?: number;
+  changes?: {
+    fields?: readonly "fullName"[];
+    previousState?: "active" | "suspended" | "deactivated";
+    currentState?: "active" | "suspended" | "deactivated";
+    linkedToExistingPerson?: boolean;
+    access?: {
+      action: string;
+      reference?: string;
+      scope?: ResourceScope;
+      added?: readonly string[];
+      removed?: readonly string[];
+      categories?: readonly IdentityCategory[];
+      analystAssignable?: boolean;
+    };
+  };
 };
+
+export function protectedAccountColumns(accountId: SQL) {
+  return {
+    protected: sql<boolean>`exists (select 1 from ${protectedAuthority} h where h.account_id = ${accountId})`,
+    privileged: sql<boolean>`exists (
+      select 1 from ${accessAssignment} a join ${accessProfile} p on p.id = a.profile_id
+      where a.account_id = ${accountId} and a.revoked_at is null
+        and (a.expires_at is null or a.expires_at > statement_timestamp())
+        and (p.policy = 'protected' or p.id in ('iam.manager', 'iam.analyst'))
+    )`,
+  };
+}
+
+export function canManageAccount(
+  actor: EffectiveAccess,
+  operation: AccountMutation,
+  target: {
+    accountId: string;
+    category: IdentityCategory;
+    protected: boolean;
+    privileged: boolean;
+  },
+) {
+  return (
+    target.accountId !== actor.accountId &&
+    !target.protected &&
+    (actor.superuser || !target.privileged) &&
+    actor.iamCategories(operation).includes(target.category)
+  );
+}
+
+export function canAssociatePerson(
+  actor: EffectiveAccess,
+  source: {
+    category: IdentityCategory;
+    protected: boolean;
+    privileged: boolean;
+  },
+) {
+  return (
+    !source.protected &&
+    (actor.superuser || !source.privileged) &&
+    actor.iamCategories("iam.account.create").includes(source.category)
+  );
+}
 
 function requireAuthority(condition: unknown): asserts condition {
   if (!condition) throw new ForbiddenException("Access denied");
@@ -87,7 +157,7 @@ export class AuthorizationService {
 
   constructor(
     private readonly db: Database,
-    private readonly config: AuthorizationRegistry = builtinAuthorization,
+    readonly config: AuthorizationRegistry = builtinAuthorization,
   ) {}
 
   bindAuthentication(
@@ -114,10 +184,52 @@ export class AuthorizationService {
   }
 
   async authorize(request: FastifyRequest, entitlement: string) {
+    const access = await this.authenticatedAccess(request);
+    requireAuthority(access.has(entitlement));
+    return access;
+  }
+
+  async authenticatedAccess(request: FastifyRequest) {
     const principal = await this.principal(request);
     const access = await resolveAccess(this.db, principal, this.config);
-    requireAuthority(access?.has(entitlement));
+    requireAuthority(access);
     return access!;
+  }
+
+  async review<T>(
+    request: FastifyRequest,
+    operation: IamMutation,
+    read: (authority: AdministrativeAuthority, tx: Transaction) => Promise<T>,
+  ) {
+    const principal = await this.principal(request);
+    return this.db.transaction(
+      async (tx) => {
+        const actor = await resolveAccess(tx, principal, this.config);
+        requireAuthority(actor?.has(operation));
+        return read(
+          new AdministrativeAuthority(
+            tx,
+            actor!,
+            this.config,
+            this.development,
+            true,
+          ),
+          tx,
+        );
+      },
+      { isolationLevel: "repeatable read", accessMode: "read only" },
+    );
+  }
+
+  async authorizeWrite(request: FastifyRequest, operation: IamMutation) {
+    requireAuthority(
+      request.headers.origin && this.origins.includes(request.headers.origin),
+    );
+    return this.authorize(request, operation);
+  }
+
+  get isDevelopment() {
+    return this.development;
   }
 
   // Future IAM write workflows perform their target checks and data changes in this transaction.
@@ -128,7 +240,12 @@ export class AuthorizationService {
       authority: AdministrativeAuthority,
       tx: Transaction,
     ) => Promise<{ result: T; history: HistoryTarget }>,
+    mode: "administrative" | "own-delegation" = "administrative",
+    bulk?: BulkMutation,
   ) {
+    requireAuthority(
+      mode === "administrative" || operation === "iam.delegation.manage",
+    );
     requireAuthority(
       request.headers.origin && this.origins.includes(request.headers.origin),
     );
@@ -151,8 +268,16 @@ export class AuthorizationService {
         )
         .for("update");
       const actor = await resolveAccess(tx, principal, this.config);
-      requireAuthority(actor?.has(operation));
-      const authority = new AdministrativeAuthority(tx, actor!, this.config);
+      requireAuthority(
+        actor && (mode === "own-delegation" || actor.has(operation)),
+      );
+      const authority = new AdministrativeAuthority(
+        tx,
+        actor!,
+        this.config,
+        this.development,
+      );
+      await bulk?.verify(authority, tx);
       const { result, history } = await apply(authority, tx);
       await tx.insert(iamHistory).values({
         actorId: principal.accountId,
@@ -162,15 +287,20 @@ export class AuthorizationService {
         targetProfileId: history.targetProfileId,
         reasonCode: history.reasonCode,
         context:
-          history.affectedAccounts === undefined
+          history.affectedAccounts === undefined &&
+          history.changes === undefined
             ? undefined
-            : JSON.stringify({ affectedAccounts: history.affectedAccounts }),
+            : JSON.stringify({
+                affectedAccounts: history.affectedAccounts,
+                ...history.changes,
+              }),
         correlationId: /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(
           request.id,
         )
           ? request.id
           : undefined,
       });
+      await bulk?.complete(tx, result, history);
       return result;
     });
   }
@@ -179,30 +309,75 @@ export class AuthorizationService {
 export class AdministrativeAuthority {
   constructor(
     private readonly tx: Transaction,
-    private readonly actor: EffectiveAccess,
+    readonly actor: EffectiveAccess,
     private readonly config: AuthorizationRegistry = builtinAuthorization,
+    private readonly development = false,
+    private readonly readOnly = false,
   ) {}
 
   assertCategory(operation: BuiltinEntitlement, category: IdentityCategory) {
     requireAuthority(this.actor.iamCategories(operation).includes(category));
   }
 
-  private async target(accountId: string) {
-    const [target] = await this.tx
+  async assertPersonLink(sourceAccountId: string) {
+    const [source] = await this.tx
       .select({
+        personId: identity.personId,
+        category: identity.category,
+        ...protectedAccountColumns(sql`${identity.userId}`),
+      })
+      .from(identity)
+      .where(
+        and(
+          eq(identity.userId, sourceAccountId),
+          this.development ? undefined : eq(identity.synthetic, false),
+          this.actor.whereIamAccounts(
+            "iam.directory.view",
+            sql`${identity.category}`,
+          ),
+        ),
+      );
+    requireAuthority(source && canAssociatePerson(this.actor, source));
+    return source.personId;
+  }
+
+  async assertProvisioningBaseline(category: IdentityCategory) {
+    const [entry] = await this.tx
+      .select()
+      .from(defaultAccess)
+      .where(eq(defaultAccess.category, category));
+    const profile = entry && (await this.loadProfile(entry.baselineProfileId));
+    if (
+      !entry ||
+      !profile ||
+      profile.id !== baselineId(category) ||
+      !validateProfile(profile, this.config.entitlements)
+    )
+      throw new ConflictException(
+        "Default Access is unavailable for this category. Contact your administrator.",
+      );
+    return entry.revision;
+  }
+
+  async target(accountId: string) {
+    const query = this.tx
+      .select({
+        accountId: identity.userId,
         category: identity.category,
         state: identity.state,
         revision: identity.revision,
-        protected: sql<boolean>`exists (select 1 from ${protectedAuthority} h where h.account_id = ${identity.userId})`,
-        privileged: sql<boolean>`exists (
-        select 1 from ${accessAssignment} a join ${accessProfile} p on p.id = a.profile_id
-        where a.account_id = ${identity.userId} and a.revoked_at is null
-          and (a.expires_at is null or a.expires_at > statement_timestamp()) and p.policy = 'protected'
-      )`,
+        ...protectedAccountColumns(sql`${identity.userId}`),
       })
       .from(identity)
-      .where(eq(identity.userId, accountId))
-      .for("update", { of: identity });
+      .where(
+        and(
+          eq(identity.userId, accountId),
+          this.development ? undefined : eq(identity.synthetic, false),
+        ),
+      );
+    const [target] = await (this.readOnly
+      ? query
+      : query.for("update", { of: identity }));
     requireAuthority(
       target && !target.protected && accountId !== this.actor.accountId,
     );
@@ -215,12 +390,11 @@ export class AdministrativeAuthority {
     newCategory?: IdentityCategory,
   ) {
     const target = await this.target(accountId);
-    this.assertCategory(operation, target.category);
+    requireAuthority(canManageAccount(this.actor, operation, target));
+    this.assertCategory("iam.directory.view", target.category);
     requireAuthority(
       newCategory === undefined || newCategory === target.category,
     );
-    if (target.privileged)
-      this.assertCategory("iam.account.suspend", target.category);
     return target;
   }
 
@@ -256,7 +430,7 @@ export class AdministrativeAuthority {
     );
   }
 
-  private async verifyScope(profile: ProfileDefinition, scope: ResourceScope) {
+  async verifyScope(profile: ProfileDefinition, scope: ResourceScope) {
     requireAuthority(
       profile.entitlementIds.every((id) =>
         scopeSupports(this.config.entitlements.get(id)!, scope, this.config),
@@ -313,20 +487,37 @@ export class AdministrativeAuthority {
   }
 
   async assertRevocation(assignmentId: string) {
-    const [assignment] = await this.tx
+    const query = this.tx
       .select()
       .from(accessAssignment)
-      .where(eq(accessAssignment.id, assignmentId))
-      .for("update");
-    const scope = parseScope(assignment ?? null);
-    requireAuthority(assignment && scope);
-    await this.checkAssignment(
-      "iam.assignment.revoke",
-      assignment.accountId,
-      assignment.profileId,
-      scope,
-    );
+      .where(eq(accessAssignment.id, assignmentId));
+    const [assignment] = await (this.readOnly ? query : query.for("update"));
+    requireAuthority(assignment);
+    const target = await this.target(assignment.accountId);
+    this.assertCategory("iam.assignment.revoke", target.category);
+    this.assertCategory("iam.directory.view", target.category);
+    requireAuthority(this.actor.superuser || !target.privileged);
+    if (!this.actor.superuser) {
+      const profile = await this.loadProfile(assignment.profileId);
+      requireAuthority(profile);
+      this.assertRevocableScope(profile, parseScope(assignment));
+    }
     return assignment;
+  }
+
+  assertRevocableScope(
+    profile: Pick<ProfileDefinition, "id" | "policy" | "entitlementIds">,
+    scope?: ResourceScope,
+  ) {
+    requireAuthority(
+      this.actor.superuser ||
+        (scope &&
+          profile.policy !== "protected" &&
+          profile.id !== "iam.manager" &&
+          profile.id !== "iam.analyst" &&
+          profile.entitlementIds.length &&
+          profile.entitlementIds.every((id) => this.actor.covers(id, scope))),
+    );
   }
 
   async assertAssistantRelationship(
@@ -383,8 +574,10 @@ export class AdministrativeAuthority {
   ) {
     const target = await this.target(accountId);
     this.assertCategory(operation, target.category);
-    if (target.privileged)
-      this.assertCategory("iam.account.suspend", target.category);
+    this.assertCategory("iam.directory.view", target.category);
+    requireAuthority(this.actor.superuser || !target.privileged);
+    if (operation === "iam.assignment.grant")
+      requireAuthority(target.state === "active");
     const profile = await this.loadProfile(profileId);
     this.validProfile(profile);
     requireAuthority(
@@ -393,11 +586,14 @@ export class AdministrativeAuthority {
     );
     requireAuthority(
       this.actor.superuser ||
-        profile.policy === "analyst" ||
-        (profile.policy === "manager" &&
-          this.actor
-            .iamCategories("iam.profile.manage")
-            .includes(target.category)),
+        (profile.policy !== "protected" &&
+          profile.id !== "iam.manager" &&
+          profile.id !== "iam.analyst" &&
+          (profile.policy === "analyst" ||
+            (profile.policy === "manager" &&
+              this.actor
+                .iamCategories("iam.profile.manage")
+                .includes(target.category)))),
     );
     await this.verifyScope(profile, scope);
     requireAuthority(
@@ -448,11 +644,10 @@ export class AdministrativeAuthority {
     requireAuthority(
       proposal.kind === "custom" && (!existing || existing.kind === "custom"),
     );
-    if (!this.actor.superuser)
-      requireAuthority(
-        proposal.policy === "manager" &&
-          (!existing || existing.policy === "manager"),
-      );
+    requireAuthority(
+      ["manager", "analyst"].includes(proposal.policy) &&
+        (!existing || existing.policy !== "protected"),
+    );
     // Validate the underlying definition even when the requested change retires it.
     this.validProfile({ ...proposal, retiredAt: null });
     const eligible = new Set([
@@ -461,7 +656,14 @@ export class AdministrativeAuthority {
     ]);
     for (const category of eligible)
       this.assertCategory("iam.profile.manage", category);
-    requireAuthority(proposal.entitlementIds.every((id) => this.actor.has(id)));
+    requireAuthority(
+      this.actor.superuser ||
+        proposal.entitlementIds.every((id) =>
+          this.actor.grants.some(
+            (grant) => grant.entitlementId === id && !grant.delegated,
+          ),
+        ),
+    );
     const [supplemental] = await this.tx
       .select({ category: defaultAccess.category })
       .from(defaultAccess)
@@ -469,20 +671,6 @@ export class AdministrativeAuthority {
       .limit(1);
     // Stage 02.3 can introduce a joint default/profile edit. Existing defaults keep their validated definition.
     requireAuthority(!supplemental);
-    const [impact] = await this.tx
-      .select({
-        count: countDistinct(accessAssignment.accountId),
-        outside: sql<boolean>`coalesce(bool_or(not (${this.actor.whereIamAccounts("iam.profile.manage", sql`${identity.category}`)})), false)`,
-      })
-      .from(accessAssignment)
-      .innerJoin(identity, eq(identity.userId, accessAssignment.accountId))
-      .where(
-        and(
-          eq(accessAssignment.profileId, proposal.id),
-          sql`${accessAssignment.revokedAt} is null and
-        (${accessAssignment.expiresAt} is null or ${accessAssignment.expiresAt} > statement_timestamp())`,
-        ),
-      );
     const added = proposal.retiredAt
       ? []
       : proposal.entitlementIds.filter(
@@ -492,8 +680,6 @@ export class AdministrativeAuthority {
       existing?.entitlementIds.filter(
         (id) => proposal.retiredAt || !proposal.entitlementIds.includes(id),
       ) ?? [];
-    requireAuthority(impact && !impact.outside);
-    // Effective grants cannot grow through editing a live profile. Assign a reviewed revision instead.
     const eligibilityExpanded = Boolean(
       existing &&
       proposal.eligibleCategories.some(
@@ -508,12 +694,75 @@ export class AdministrativeAuthority {
         !proposal.retiredAt &&
         !validateProfile(existing, this.config.entitlements),
       );
-    requireAuthority(this.actor.superuser || !impact.count || !expands);
+    const {
+      rows: [impact],
+    } = await this.tx.execute<{
+      count: number;
+      outside: boolean;
+      self: boolean;
+      fingerprint: string;
+    }>(sql`
+      select count(distinct a.account_id)::int as count,
+        coalesce(bool_or(not (${this.actor.whereIamAccounts("iam.profile.manage", sql`i.category`)} )
+          or (${!this.actor.superuser} and (
+            exists (select 1 from ${protectedAuthority} h where h.account_id = a.account_id)
+            or (a.account_id <> ${this.actor.accountId} and exists (
+              select 1 from ${accessAssignment} privileged join ${accessProfile} privileged_profile on privileged_profile.id=privileged.profile_id
+              where privileged.account_id=a.account_id and privileged.revoked_at is null
+                and (privileged.expires_at is null or privileged.expires_at>statement_timestamp())
+                and (privileged_profile.policy='protected' or privileged_profile.id in ('iam.manager','iam.analyst'))
+            ))
+          )) or (${!this.development} and i.synthetic)), false) as outside,
+        coalesce(bool_or(a.account_id = ${this.actor.accountId}), false) as self,
+        md5(coalesce(string_agg(jsonb_build_array(
+          a.id, a.account_id, a.profile_id, a.scope_type, a.resource_id, a.target_categories, a.starts_at,
+          a.expires_at, a.source_assignment_id, i.category, i.state, i.must_change_password, p.revision,
+          src.revoked_at, src.starts_at, src.expires_at, source_profile.revision, source_owner.category,
+          source_owner.state, source_owner.must_change_password
+        )::text, ',' order by a.id), '')) as fingerprint
+      from ${accessAssignment} a join ${identity} i on i.user_id = a.account_id
+        join ${accessProfile} p on p.id = a.profile_id
+        left join ${accessAssignment} src on src.id=a.source_assignment_id
+        left join ${accessProfile} source_profile on source_profile.id=src.profile_id
+        left join ${identity} source_owner on source_owner.user_id=src.account_id
+      where (a.profile_id = ${proposal.id} or a.source_assignment_id in (
+        select source.id from ${accessAssignment} source where source.profile_id = ${proposal.id}
+          and source.revoked_at is null and (source.expires_at is null or source.expires_at > statement_timestamp())
+      )) and a.revoked_at is null and (a.expires_at is null or a.expires_at > statement_timestamp())
+    `);
+    requireAuthority(
+      impact &&
+        !impact.outside &&
+        (this.actor.superuser || !impact.self || !expands),
+    );
+    if (impact.count && !proposal.retiredAt) {
+      const { rows: scopes } = await this.tx.execute<
+        Parameters<typeof parseScope>[0] & Record<string, unknown>
+      >(sql`
+        select distinct scope_type as "scopeType", resource_id as "resourceId", to_jsonb(target_categories) as "targetCategories"
+        from ${accessAssignment} where profile_id = ${proposal.id} and revoked_at is null
+          and (expires_at is null or expires_at > statement_timestamp()) limit ${maxAssignments + 1}
+      `);
+      requireAuthority(scopes.length <= maxAssignments);
+      for (const row of scopes) {
+        const scope = parseScope(row);
+        requireAuthority(scope);
+        const supported = proposal.entitlementIds.filter((id) =>
+          scopeSupports(this.config.entitlements.get(id)!, scope, this.config),
+        );
+        if (supported.length !== proposal.entitlementIds.length) continue;
+        requireAuthority(
+          proposal.entitlementIds.every((id) => this.actor.covers(id, scope)),
+        );
+        await this.verifyScope(proposal, scope);
+      }
+    }
     return {
       revision: existing?.revision ?? null,
       affectedAccounts: impact.count,
       added,
       removed,
+      fingerprint: impact.fingerprint,
     };
   }
 
@@ -526,7 +775,6 @@ export class AdministrativeAuthority {
     expires: Date,
   ) {
     const recipient = await this.target(recipientId);
-    this.assertCategory("iam.delegation.manage", recipient.category);
     requireAuthority(
       !this.actor.superuser &&
         !recipient.privileged &&

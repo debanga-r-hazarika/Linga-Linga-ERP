@@ -1,0 +1,2 @@
+CREATE INDEX "identity_category_state_user" ON "institutional_identity" USING btree ("category","state","user_id");--> statement-breakpoint
+CREATE INDEX "identity_name_order" ON "institutional_identity" USING btree (lower("display_name"),"user_id");

@@ -1,0 +1,295 @@
+/* Fusion IAM — Access Profiles, Assignments & Temporary Access Styles */
+
+.access-stack {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.access-included {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  margin-block-start: 4px;
+}
+
+.access-included summary {
+  cursor: pointer;
+  width: fit-content;
+  padding-block: 4px;
+  font-weight: 500;
+}
+
+.access-actions,
+.access-checks,
+.access-picker-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.access-picker-bar {
+  justify-content: space-between;
+}
+
+.access-section-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.access-profile-form {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 3fr) minmax(230px, 1fr);
+  align-items: start;
+  max-width: 1200px;
+}
+
+.access-selected {
+  position: sticky;
+  top: 68px;
+}
+
+.access-selected ul,
+.access-preview-users,
+.access-rows,
+.access-user-results {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.access-preview-users li {
+  padding: 6px 0;
+  font-size: 13px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.access-permission-group {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-DEFAULT);
+  overflow: hidden;
+  background: var(--card);
+}
+
+.access-permission-group summary {
+  padding: 10px 14px;
+  cursor: pointer;
+  background: var(--surface-container-low);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.access-permission-group summary span {
+  float: right;
+  padding-left: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+.access-permission-group > ul {
+  padding-inline: 12px;
+}
+
+.access-group-action {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  margin: 4px 12px;
+}
+
+.access-permission {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.access-permission small,
+.access-rows li span,
+.access-table small {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.access-permission .access-permission-note {
+  color: var(--muted-foreground);
+}
+
+.access-fieldset {
+  border: 0;
+  padding: 0;
+}
+
+.access-fieldset legend {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.access-choice {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.access-profile-form textarea {
+  width: 100%;
+  padding: 8px 10px;
+  color: var(--foreground);
+  background: var(--surface-container-lowest);
+  border: 1px solid var(--input);
+  border-radius: var(--radius-DEFAULT);
+  font-size: 13.5px;
+}
+
+.access-table-wrap {
+  overflow-x: auto;
+}
+
+.access-table {
+  width: 100%;
+  min-width: 580px;
+  border-collapse: collapse;
+}
+
+.access-table td,
+.access-table th {
+  border-top: 1px solid var(--border);
+  padding: 9px 12px;
+  text-align: left;
+  font-size: 13px;
+}
+
+.access-table thead {
+  background: var(--surface-container-low);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.access-table tbody th {
+  min-width: 145px;
+  max-width: 390px;
+}
+
+.access-table small {
+  font-weight: 400;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.access-default-strip {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  background: var(--surface-container-low);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-DEFAULT);
+  padding: 9px 12px;
+  font-size: 13px;
+}
+
+.access-default-strip svg {
+  color: var(--primary);
+}
+
+.access-user-results {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 8px;
+  max-height: 220px;
+  overflow: auto;
+}
+
+.access-user-results button {
+  width: 100%;
+  min-height: 44px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-DEFAULT);
+  background: var(--surface-container-lowest);
+  text-align: left;
+  padding: 6px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  transition:
+    background-color var(--duration-state) var(--ease-state),
+    border-color var(--duration-state) var(--ease-state);
+}
+
+.access-user-results span {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.access-user-results button:hover,
+.access-user-results button[aria-pressed="true"] {
+  background: var(--surface-container-low);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.access-rows li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  border-top: 1px solid var(--border);
+  padding: 9px 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.access-rows time {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.access-section-header .iam-quiet-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.access-dialog .access-stack {
+  margin-top: 10px;
+}
+
+@media (max-width: 767px) {
+  .access-profile-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .access-selected {
+    position: static;
+  }
+  .access-choice,
+  .access-group-action {
+    min-height: 44px;
+  }
+  .access-permission-group summary {
+    padding-block: 12px;
+  }
+  .access-actions {
+    justify-content: flex-start;
+  }
+  .access-rows li {
+    align-items: flex-start;
+  }
+}

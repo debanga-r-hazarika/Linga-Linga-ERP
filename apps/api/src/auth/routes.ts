@@ -1,3 +1,4 @@
+import { iamWorkspaceCapabilities } from "../iam/workspace.js";
 import type { CurrentIdentity, SessionState } from "@great/shared";
 import { randomUUID } from "node:crypto";
 import { betterAuth } from "better-auth";
@@ -19,13 +20,18 @@ import { and, eq, gt } from "@great/database";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { authConfig } from "./config.js";
 import { loginLimiter } from "./limiter.js";
-import { resolveAccess } from "../iam/access.js";
+import {
+  builtinAuthorization,
+  resolveAccess,
+  type EffectiveAccess,
+} from "../iam/access.js";
 import type { BuiltinEntitlement } from "../iam/catalogue.js";
+import { bulkOperations } from "../iam/bulk-input.js";
 
 const day = 86_400;
 const path = "/api/auth";
-const usernamePattern = /^[a-z0-9][a-z0-9._-]{2,31}$/;
-function normalize(value: unknown) {
+export const usernamePattern = /^[a-z0-9][a-z0-9._-]{2,31}$/;
+export function normalizeUsername(value: unknown) {
   if (typeof value !== "string") return "";
   const trimmed = value.trim();
   return /^[A-Za-z0-9._-]+$/.test(trimmed) ? trimmed.toLowerCase() : "";
@@ -49,6 +55,7 @@ export function registerAuthentication(
   database: ReturnType<typeof createDatabase>,
   settings: ReturnType<typeof authConfig>,
   now = Date.now,
+  authorization = builtinAuthorization,
 ) {
   const { db } = database;
   const reserve = loginLimiter(now);
@@ -213,7 +220,7 @@ export function registerAuthentication(
       password?: unknown;
       rememberMe?: unknown;
     } | null;
-    const name = normalize(body?.username);
+    const name = normalizeUsername(body?.username);
     const release = reserve(request.ip, usernamePattern.test(name) ? name : "");
     if (!release)
       return reply
@@ -289,6 +296,7 @@ export function registerAuthentication(
       >,
       request: FastifyRequest,
       reply: import("fastify").FastifyReply,
+      effective?: EffectiveAccess,
     ) => unknown,
     entitlement?: BuiltinEntitlement,
   ) {
@@ -296,23 +304,28 @@ export function registerAuthentication(
       const access = await authenticate(request, allowRestricted);
       if (access.failure)
         return reply.code(access.failure.statusCode).send(access.failure);
+      let effective;
       if (entitlement && !access.profile.mustChangePassword) {
-        const effective = await resolveAccess(db, {
-          accountId: access.current.user.id,
-          sessionId: access.current.session.id,
-          development: settings.development,
-        });
+        effective = await resolveAccess(
+          db,
+          {
+            accountId: access.current.user.id,
+            sessionId: access.current.session.id,
+            development: settings.development,
+          },
+          authorization,
+        );
         if (!effective?.has(entitlement))
           return reply.code(403).send(error(403, "Access denied"));
       }
-      return handler(access, request, reply);
+      return handler(access, request, reply, effective);
     });
   }
   protectedEndpoint(
     "GET",
     "/identity",
     false,
-    ({ current, profile }): CurrentIdentity => ({
+    ({ current, profile }, _request, _reply, effective): CurrentIdentity => ({
       accountId: current.user.id,
       username: current.user.username!,
       identityId: profile.id,
@@ -320,6 +333,24 @@ export function registerAuthentication(
       displayName: profile.displayName,
       category: profile.category,
       state: profile.state,
+      ...iamWorkspaceCapabilities(effective),
+      ...(effective?.has("iam.directory.view") ? { userManagement: true } : {}),
+      ...(effective?.has("iam.profile.view") ? { accessProfiles: true } : {}),
+      ...(effective &&
+      Object.values(bulkOperations).some((permissions) =>
+        permissions.every((permission) => effective.has(permission)),
+      )
+        ? { bulkOperations: true }
+        : {}),
+      ...(effective?.has("iam.directory.view") &&
+      [
+        "iam.user-access.view",
+        "iam.assignment.grant",
+        "iam.assignment.revoke",
+        "iam.assistant.manage",
+      ].some((entitlement) => effective.has(entitlement))
+        ? { accessAssignments: true }
+        : {}),
     }),
     "account.profile.view",
   );

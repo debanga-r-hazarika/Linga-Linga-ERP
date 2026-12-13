@@ -1,103 +1,149 @@
 # The Great ERP Product Design System
 
-[AGENDA.md](AGENDA.md) defines product and engineering direction. This specification governs shared visual and interaction decisions across the ERP. Optimize for the university teams that work in it all day. Give work queues, exceptions, and next actions the most prominent space. Use aligned columns, clear section rules, and compact typography to make a page easy to scan. Take directional cues from Linear's density, Stripe's hierarchy, and Vercel's restraint. Use flat surfaces and reserve brand color for action, focus, and wayfinding.
+[AGENDA.md](AGENDA.md) defines product and engineering direction. This document is the authoritative UI/UX specification for the entire ERP, governing the core shell, existing modules, and all future module implementations (Fusion IAM, Academic Management, Admissions CRM, Student Management, Examination Management, Fusion Finance, and institutional portals).
 
-## Visual foundations
+## 1. Design philosophy and visual direction
 
-Deep teal is the default reference implementation theme. Configure institutional branding, logos, favicons, and supported theme variations wherever practical. Client branding must preserve accessibility, visual consistency, operational usability, and performance. Reuse the shared components and design system across institutions unless a demonstrated need justifies a divergence. Track deployment requirements in [docs/PRODUCTION_CHECKLIST.md](docs/PRODUCTION_CHECKLIST.md).
+The Great ERP uses the **Crimson Chancellor** design system, established from the canonical Google Stitch references (project `9416825659416596720`, *Institutional ERP UI/UX Redesign* / *Linga University ERP — Crimson Chancellor*).
 
-Use semantic CSS custom properties with light and dark values. Map them to Tailwind theme utilities and shadcn/ui slots. Components consume semantic names such as `bg-background`, `text-muted-foreground`, and `border-border`. Avoid component-local hex values. Light is the default for users without a saved preference. Offer Light, Dark, and System in My Profile, honor the system preference in System mode, and apply the saved appearance before first paint.
+- **Calm institutional authority:** Warm alabaster canvases (`#FFF8F7`) and crisp white containers (`#FFFFFF`) create a composed, high-legibility workspace for university staff, faculty, executives, students, and parents who operate in the system daily.
+- **Tonal layering over heavy elevation:** Visual hierarchy relies on subtle tonal surface steps (`surface` -> `surface-container-lowest` -> `surface-container-low`) and crisp `1px` `outline-variant` borders rather than heavy drop shadows.
+- **Purposeful color restraint:** Deep university crimson (`#640023` / `#881337`) is reserved for primary calls to action, active navigation indicators, institutional branding panels, and focus rings. Pine green (`#006C4E`) communicates verified identities, active operational status, and confirmed requirements.
+- **Editorial clarity meets operational precision:** Expressive serif headings (`Instrument Serif`) establish calm page identity on key greetings and headers, paired with compact sans-serif UI controls (`Instrument Sans`) and tabular monospace (`Source Code Pro`) for identifiers, dates, and counts.
+- **Direct, calm voice:** Use sentence case for headings and descriptions, concise verb-noun action labels (`Sign in`, `Open My Profile`, `Change password`), and exact institutional terminology (*Institutional identifier*, *Scope*, *Fusion IAM*, *Active session*). Pair every status with a clear next action.
 
-| Token | Light | Dark | Use |
+## 2. Canonical design tokens and implementation
+
+All visual tokens are centralized in [`apps/web/src/index.css`](apps/web/src/index.css) under `:root` (Light), `.dark` (Dark), and Tailwind v4 `@theme inline`, with base component rules in [`apps/web/src/application.css`](apps/web/src/application.css) and reusable primitives in [`apps/web/src/components/ui.tsx`](apps/web/src/components/ui.tsx). Components must consume semantic CSS custom properties or Tailwind theme utilities (`bg-surface`, `bg-card`, `text-foreground`, `text-muted-foreground`, `border-border`, `bg-primary`) and avoid component-local hardcoded colors.
+
+### Color system
+
+| Token | Light | Dark | Semantic Role |
 |---|---|---|---|
-| `background` | #F5F7F6 | #101817 | Page canvas |
-| `foreground` | #172623 | #ECF3F0 | Main text |
-| `card`, `popover`, `sidebar` | #FFFFFF | #172321 | Workspace, overlay, navigation surfaces |
-| `card-foreground`, `popover-foreground`, `sidebar-foreground` | Alias foreground | Alias foreground | Surface text |
-| `muted` | #EEF2F0 | #22302D | Subdued surface |
-| `muted-foreground` | #4D615B | #ADC0BA | Secondary text |
-| `border` | #D5DFDB | #364844 | Dividers |
-| `input` | #6D817A | #829A91 | Control outline |
-| `primary` / `primary-foreground` | #005C50 / #FFFFFF | #85DFC6 / #10241D | Deep teal brand and main action |
-| `primary-hover` / `primary-pressed` | #004B42 / #003C35 | #A0E8D5 / #67C5AA | Main action interaction |
-| `secondary` / `secondary-foreground` | Alias muted / foreground | Alias muted / foreground | Secondary action |
-| `accent` / `accent-foreground` | #DDF1EA / #004C41 | #203E37 / #ADEBD9 | Hover or selected surface |
-| `ring` | #007665 | #85DFC6 | Focus outline with 2 px surface offset |
-| `destructive` / `destructive-foreground` | #A92130 / #FFFFFF | #FFA6AD / #351017 | Destructive action |
-| `danger-surface` / `danger-text` | #FDECEF / #981D2B | #41242B / #FFC0C4 | Errors and blocked states |
-| `warning-surface` / `warning-text` | #FFF1D6 / #794300 | #392D18 / #FFD18A | Risk and attention |
-| `success-surface` / `success-text` | #E3F4E8 / #175A35 | #1C3527 / #A8EAC0 | Confirmed completion |
-| `info-surface` / `info-text` | #E8F1FC / #234F86 | #1E3049 / #B4D4FF | Guidance and progress |
-| `chart-1`–`chart-5` | #007665, #315EA8, #875500, #754799, #A12B59 | #85DFC6, #9ABEFF, #F1BC65, #D3A6F0, #FF9BBE | Ordered categorical series |
+| `surface` / `background` | `#FFF8F7` | `#1B1012` | Page canvas |
+| `on-surface` / `foreground` | `#24181A` | `#F3DDDF` | Primary text |
+| `surface-container-lowest` / `card` | `#FFFFFF` | `#160B0D` (canvas cards `#24181A` dark) | Primary elevated card, sidebar, and header surface |
+| `surface-container-low` / `muted` | `#FFF0F1` | `#24181A` (inset `#291C1E` dark) | Inset metadata strips, active nav surface, muted containers |
+| `surface-container` | `#FFE9EA` | `#291C1E` | Interactive tonal containers and skeleton placeholders |
+| `surface-container-high` | `#F9E3E5` | `#342728` | Avatar fills and emphasized tonal surfaces |
+| `surface-container-highest` | `#F3DDDF` | `#3F3133` | Highest tonal step |
+| `on-surface-variant` / `muted-foreground` | `#574144` | `#DEBFC2` | Secondary text, metadata labels, helper copy |
+| `outline-variant` / `border` | `#DEBFC2` | `#574144` | `1px` card borders and structural dividers |
+| `outline` / `input` | `#8A7174` | `#A58A8D` | Interactive control borders (>= 3:1 contrast) |
+| `primary` / `primary-foreground` | `#640023` / `#FFFFFF` | `#FFB2BD` / `#670024` | Primary CTA fill, active nav ink, focus ring |
+| `primary-container` / `on-primary-container` | `#881337` / `#FFECEE` | `#881337` / `#FFECEE` | Primary hover fill, auth brand panel, numeric badges |
+| `secondary-brand` / `on-secondary-brand` | `#006C4E` / `#FFFFFF` | `#7BD8B1` / `#003827` | Pine accent for verified/met indicators |
+| `secondary-container` / `on-secondary-container` | `#97F5CC` / `#00513A` | `#017756` / `#BDFFDF` | Active/verified status badges and success feedback |
+| `tertiary` / `tertiary-container` | `#003720` / `#005031` | `#91D5AC` / `#005031` | Deep botanical contrast accents |
+| `destructive` / `destructive-foreground` | `#BA1A1A` / `#FFFFFF` | `#FFB4AB` / `#690005` | Destructive actions and invalid field outlines |
+| `danger-surface` / `danger-text` | `#FFDAD6` / `#93000A` | `#93000A` / `#FFDAD6` | Error alerts and revoked/deactivated badges |
+| `warning-surface` / `warning-text` *(derived)* | `#FFF1D6` / `#743E00` | `#3E2C12` / `#FFD699` | Suspended states and advisory warnings |
+| `info-surface` / `info-text` *(derived)* | `#EEF3FA` / `#24487A` | `#1D2E47` / `#C2DCFF` | Neutral informational banners |
+| `ring` | `#640023` | `#FFB2BD` | `2px` solid focus outline with `2px` offset |
+| `chart-1`–`chart-5` | `#640023`, `#006C4E`, `#875500`, `#24487A`, `#754799` | `#FFB2BD`, `#7BD8B1`, `#F1BC65`, `#9ABEFF`, `#D3A6F0` | Ordered categorical data series |
 
-Alias sidebar action, selection, border, and focus slots to their corresponding shared tokens. Use border for decorative dividers and input when a boundary identifies an interactive control. Give hover a surface or fill change, pressed a stronger tonal change, and selection a persistent marker such as a check or active rail. Disabled controls use subdued styling and expose a reason nearby when users can resolve the restriction. Keep pending action labels and layout stable.
+*Derived design decision:* Stitch defined `primary`, `secondary` (pine green/success), `tertiary`, `error` (danger), and surfaces; `warning-*` and `info-*` semantic slots are derived to preserve warm-alabaster harmony and >= 4.5:1 WCAG contrast for IAM lifecycle states (`suspended`) and operational notices.
 
-| Foundation | Default |
+### Typography system
+
+Fonts are self-hosted in `apps/web` via `@fontsource-variable/instrument-sans`, `@fontsource/instrument-serif`, and `@fontsource-variable/source-code-pro` (imported in [`apps/web/src/main.tsx`](apps/web/src/main.tsx)) to ensure offline/campus reliability and zero external font CDN latency.
+
+| Role | Font Family | Size / Line Height | Weight / Tracking | Usage |
+|---|---|---|---|---|
+| `display-lg` | `Instrument Serif` | `28px–32px / 34px–38px` (`26px` mobile) | `400` / `-0.4px` | Auth headings, Workspace greeting, unboxed Profile header |
+| `headline-lg` | `Instrument Serif` | `26px–28px / 32px` | `400` / `-0.25px` | Secondary module/standalone page titles |
+| `headline-md` | `Instrument Sans` | `16px–18px / 24px` | `600` / `-0.15px` | Section headings (`University Modules`, `Active sessions`) |
+| `title-md` | `Instrument Sans` | `14px / 20px` | `600` / `0px` | Card titles, top-bar title, brand lockup title |
+| `body-md` | `Instrument Sans` | `13.5px / 20px` | `400` / `0px` | Standard prose, descriptions, form inputs |
+| `body-sm` | `Instrument Sans` | `12.5px / 18px` | `400` / `0px` | Subtitles, operational table rows, helper text |
+| `label-lg` | `Instrument Sans` | `13px / 18px` | `600` / `0px` | Button labels, field labels, active nav items |
+| `label-sm` | `Instrument Sans` | `11px / 15px` | `600` / `0.4px` | Uppercase metadata labels, eyebrow tags, badges |
+| `mono-md` | `Source Code Pro` | `13px / 18px` | `500` / `0px` | Usernames, institutional IDs, dates, timestamps (`tabular-nums`) |
+
+Numbers use `tabular-nums`. Align comparable numeric quantities right, left-align identifiers, preserve leading zeros, and format dates/times with `institution.locale` and `institution.timeZone`.
+
+### Spacing, borders, elevation, iconography, and motion
+
+- **Spacing scale:** `4px` (`gutter-xs`), `8px` (`gutter-sm`), `16px` (`gutter-md`), `24px` (`gutter-lg` / desktop page margin), `32px` (`gutter-xl` / section gap). Use `16px` page padding on mobile and `24px` on desktop (`>= 768px`).
+- **Corner radii:** `6px` (`sm`) for small badges/checkboxes/menu items, `8px` (`DEFAULT`) for buttons, inputs, nav items, and inset strips, `12px` (`md`) for cards, banners, and modal dialogs, `16px` (`lg`) for large containers, and `9999px` (`full`) for status pills and avatars.
+- **Elevation:** Flat page canvas and `1px` `border` cards. Floating popovers use shallow shadows; modal dialogs use a dark scrim (`--scrim`).
+- **Iconography:** Self-hosted `lucide-react` icons (`14–16px` in buttons/controls/nav, `16–18px` in card headers, `strokeWidth` `1.65–1.75`). Hide decorative icons with `aria-hidden="true"` and require explicit `aria-label` on icon-only controls.
+- **Motion:** Functional transitions only (`120ms ease-out` for color/border/opacity state changes; `220ms cubic-bezier(0.2, 0, 0, 1)` for surface entrance). Honor `prefers-reduced-motion: reduce` with immediate transitions and static states.
+
+## 3. Component design standards
+
+Shared components live in [`apps/web/src/components/ui.tsx`](apps/web/src/components/ui.tsx), [`apps/web/src/components/brand.tsx`](apps/web/src/components/brand.tsx), and [`apps/web/src/components/password-form.tsx`](apps/web/src/components/password-form.tsx):
+
+- **Buttons (`Button`, `IconButton`):**
+  - `primary`: Solid `--primary` fill (`#640023` light / `#FFB2BD` dark), `--primary-hover` (`#881337` light) on hover, `--primary-pressed` on active.
+  - `secondary`: `--card` fill with `1px` `--border`, subtle `--surface-container-low` hover.
+  - `danger`: `--destructive` fill for irreversible confirmations; destructive-tinted outline/hover (`hover:bg-danger-surface hover:text-danger-text`) for secondary session/account sign-out triggers.
+  - `quiet`: Transparent surface with `--surface-container-low` hover.
+  - Minimum height `34px` (`32px` icon button) on desktop and `44px` on touch viewports (`< 768px`). Disabled buttons use `0.55` opacity with `not-allowed` cursor and stable layout labels during async pending states.
+- **Form inputs (`Field`) and validation:** Persistent `<label>` above the input, `1px` `--input` outline, `8px` radius, integrated password visibility toggle (`Show ...` / `Hide ...`), `aria-invalid="true"` with `--destructive` border on failure, and `aria-describedby` linking inline helper text or error messages.
+- **Cards (`Card`):** `elevated` (`bg-card border border-border rounded-md`), `interactive` (links with `hover:border-primary`), and `inset` (`bg-surface-container-low border border-border rounded-DEFAULT`).
+- **Badges (`Badge`):** `status` (pine green pill with optional status dot), `neutral`, `warning`, `danger`, `info`, and `numeric` (`primary-container` pill with `tabular-nums`).
+- **Feedback, Empty, and Loading states (`Feedback`, `EmptyState`, `Loading`, `Skeleton`):** `Feedback` pairs semantic color, border, icon, and `role="alert"` (`error`) or `role="status"` (`info`, `success`, `warning`). `Skeleton` preserves layout dimensions on initial load; `EmptyState` explains zero-result or empty contexts and offers a clear recovery action (`Clear filter`).
+- **Dialogs, Drawers, and Menus (`Dialog`):** Native modal `<dialog>` with focus trapping, `Escape` dismissal, backdrop click dismissal, and focus restoration to the triggering control. Account dropdown menus support outside-click, blur, and `Escape` dismissal.
+- **Tables and Data Visualization:** Semantic `<table>` with sticky/clear headers (`11px` uppercase `0.04em` on `surface-container-low`), `42–44px` row density, `tabular-nums` right-aligned figures, bounded horizontal scroll on narrow screens, contextual overflow row popovers, and Recharts (lazy-loaded on routes that need it) with non-hover data accessibility and text/table equivalents.
+- **Enterprise Module Patterns:**
+  - *Unified Directory Toolbar & Bulk Selection Bar:* Tabbed category/mode bar + inline search/select filters + active filter clear links + `tabular-nums` result count + conditional rose-tinted cross-page selection bar.
+  - *Tabbed Detail Workspaces:* Structured record summary header + contextual action menu above segmented detail tabs (e.g., Identity Details, User Access inspection).
+  - *Grouped Entitlement Selector & Impact Confirmation:* Searchable module-grouped capability checklist (`Selected only` toggle, scope indicators) paired with before/after impact review and explicit high-risk confirmation guards.
+
+## 4. Application shell, navigation, and themes
+
+Implemented in [`apps/web/src/routes/shell.tsx`](apps/web/src/routes/shell.tsx) and [`apps/web/src/appearance.tsx`](apps/web/src/appearance.tsx):
+
+- **Desktop (`>= 1024px`):** Fixed-height sticky left Focus Rail (`224px` expanded, `56px` collapsed module-only rail persisted in `great-erp.sidebar`), matching `52px` brand header, collapsible module rows with module icon, chevron dropdown toggle, and nested vertical guide rail (expanded by default and auto-expanded when active; collapsed `56px` rail shows only core destinations plus top-level module icons with a floating flyout submenu), `52px` sticky top utility bar with quiet sidebar toggle, `{institution.shortName} > {Page}` breadcrumb context, and interactive account menu (`{DisplayName}`, `{Category} Scope`, `My Profile`, `Sign out`). Sidebar footer displays institutional metadata (`Academic Year`, compact year code when collapsed). My Workspace avoids duplicating profile or single-module primary CTAs, and My Profile uses an unboxed serif page header above compact cards.
+- **Tablet & Mobile (`< 1024px`):** Single-column layout with `52px` frosted sticky top bar that auto-hides on scroll-down and reappears on scroll-up, top of page, or focus/overlay activation; quiet `44px` hamburger menu trigger opening the full-height modal navigation drawer (`role="dialog"`, `aria-label="Navigation"`, auto-closing on route change, Escape, outside click, and desktop resize) with collapsible module groups; compact brand mark + two-line page/institution context; and `44px` avatar account trigger.
+- **Authentication Shell ([`apps/web/src/routes/auth-layout.tsx`](apps/web/src/routes/auth-layout.tsx)):** Split 12-column desktop layout (`5` columns Crimson Chancellor brand panel with centered institutional emblem watermark and subtle architectural arches; `7` columns warm alabaster card canvas + footer) collapsing on `< 1024px` to a compact crimson top banner above a centered form card.
+- **Universal Landing & Unified Account:** `/workspace` is the universal post-login landing page across all five identity categories (`Staff`, `Faculty`, `Executive`, `Student`, `Parent`), dynamically rendering authorized modules without hardcoded demo identities or placeholder actions. `/profile` unifies Profile details, Account security (password + Temporary Access), Active sessions, and Preferences.
+- **Light & Dark Themes:** Light is the default when no local preference is stored (`great-erp.appearance`). `Light`, `Dark`, and `System` are selectable in `My Profile` and applied before first paint by the bootstrap script in [`apps/web/index.html`](apps/web/index.html).
+
+## 5. Responsive breakpoints and viewport standards
+
+Target viewports: `1920px`, `1440px`, `1280px`, `1024px`, `768px`, `430px`, `390px`, `360px`, and `320px` reflow.
+
+| Breakpoint | Shell & Layout Behavior |
 |---|---|
-| Typeface | Inter variable with system sans fallback. If bundled, use a subset and allow fallback rendering while it loads. |
-| Type scale (size/line height) | Page title 24/32 semibold, section 18/26 semibold, body and controls 14/20, operational rows 13/20, supporting metadata 12/16. Keep required help and errors at body size. |
-| Numbers | Tabular numerals for aligned figures. Right-align comparable quantities and currency, left-align identifiers, preserve leading zeros, and label units, currency, and time zone where ambiguous. Format by institution locale. |
-| Spacing | 4, 8, 12, 16, 24, 32, 48 px. Use 24 px desktop page gutters, 16 px on small screens, 16 px within panels, and 8–12 px between related controls. |
-| Borders and radii | 1 px rules. 6 px controls, 8 px panels, 12 px overlays. Reserve fully rounded shapes for status pills and avatars. |
-| Elevation | Flat shell and inline sections. Use borders for separation and a shallow shadow for floating menus and dialogs. Use a scrim for modal layers. |
-| Motion | 120–180 ms color, opacity, or short transform transitions. Skip decorative gradients, animated charts by default, and animation that delays input. Honor reduced motion with immediate state changes and static loading indicators. |
+| `>= 1024px` (`lg`) | Persistent sidebar (`224px` / `56px`), `max-w-[1200px]` canvas, `20px` gutters, multi-column module (`8/4`) and profile (`3/9`) grids, 12-column split auth view. |
+| `768px–1023px` (`md`) | Mobile/tablet top utility bar + modal navigation drawer, `24px` gutters, 2-column module cards, single-column stacked profile with scrollable anchor pills. |
+| `< 768px` | Single-column layout, `16px` gutters, `44px` minimum touch targets, compact crimson auth header, full-width primary actions, zero horizontal page overflow. |
 
-Use Lucide icons at 16 px in controls and 20 px in primary navigation. Use a consistent stroke and accessible names for icon-only controls. Pair unfamiliar actions with visible text. Hide decorative icons from assistive technology.
+## 6. Institutional branding and client customization
 
-Use Recharts for charts with a clear analytic purpose. Prefer lines for trends and bars for comparisons. Label measures, units, period, and data scope. Use a consistent series order and differentiate series with labels, line styles, or markers as well as color. Supply a text summary and equivalent data table when the chart conveys detailed values. Make values available without requiring hover, reserve chart space, and limit points to a useful resolution.
+Institutional identity is strictly decoupled from core ERP tokens in [`apps/web/src/institution.ts`](apps/web/src/institution.ts):
 
-## Shell and navigation
+- **Configurable properties:** `name`, `shortName`, `productName`, `logo`, `favicon` (`apps/web/public/favicon.svg`), `emblem` (sign-in watermark image), `academicYear`, optional `websiteUrl`, `locale`, `timeZone`, `appearance` default, `copy`, and `themeOverrides` (`light` / `dark` CSS custom property map applied by `AppearanceProvider`).
+- **Multi-university rule:** Future client deployments customize `institution.ts` and `public/favicon.svg` without modifying individual screens or duplicating the design system. Custom `themeOverrides` must maintain WCAG 2.2 AA contrast.
 
-- Use a 240 px sidebar, a 56 px collapsed rail, and a 56 px header as desktop defaults. Keep module groups in stable order. Highlight the current route, remember collapse preference, and provide names and tooltips in the rail. On narrower screens use a temporary navigation drawer where the rail would consume needed space.
-- Keep My Workspace as the universal landing destination. The header hosts global search, notifications, and account controls. My Profile unifies personal and institutional information, account and password management, active sessions, and preferences, with authorized edits where available. There is no separate My Account destination.
-- Show a single page title, the current scope when relevant, and a primary action near the title. Use breadcrumbs for deep record paths and local tabs for related views of one record or workspace. Keep shareable views, active tabs, and suitable filters in the URL. Restore list context when returning from a record.
-- Base destinations, actions, and dashboard content on assigned access and responsibilities. Keep one shell and component system for Staff, Faculty, Executives, Students, and Parents. Display a responsibility or work scope selector when the same account has multiple applicable contexts. Keep the active scope visible and re-evaluate results and selections when it changes. The API remains authoritative for access.
-- Search is reachable by button and an advertised keyboard shortcut, such as Ctrl/Cmd+K. Group permitted results by type with enough context to distinguish records, support arrow keys and Enter, and return focus on dismissal. Keep notifications actionable, with a read state and a direct route to the relevant permitted record or task.
+## 7. Operational workflow & future module standards
 
-## Operational patterns
+Preserve and apply these operational standards across Fusion IAM and all future modules (Academic Management, Admissions CRM, Student Management, Examination Management, Fusion Finance, and Portals):
 
-| Surface | Standard |
-|---|---|
-| Dashboard | Lead with the user's tasks, deadlines, exceptions, or next classes. Use a few decision-relevant metrics with period and scope. Link each actionable signal to the prefiltered work view. |
-| Directory | Put scoped search, filters, sort, and primary action above the results. Show active filters, clear-all, and result count when available. Give the primary record identifier a visible link. |
-| Record detail | Lead with record identity, status, scope, and common actions. Group related facts in sections. Use tabs for substantial related views and a drawer for quick inspection that preserves list context. |
-| Operations workspace | Keep context and frequent actions visible. Use a split view only when users repeatedly compare lists with details. Put frequent actions in view and secondary actions in a labeled menu. |
-| Tables | Use semantic headers, a predictable default order, visible sort direction, server-side filtering/sorting/pagination, and page size controls. Default to approximately 36 px rows on desktop and allow room for wrapped content. Keep key columns visible in wide tables, use a bounded horizontal scroll region when needed, and distinguish zero, missing, and unavailable values. Use a semantic table for reading and an interactive grid only when cell editing or grid keyboard behavior is needed. |
-| Forms | Use persistent labels, useful defaults, related field groups, and clear required indicators. Validate at appropriate field and submit boundaries. Show errors inline and in a focusable summary for multi-field failures. Preserve input on failure, identify the next valid action, and warn before discarding meaningful edits. Use steps when sequence or validation boundaries justify them. |
-| Tabs, menus, dialogs and drawers | Tabs switch related sections. Menus group actions. Use dialogs for short decisions and drawers for contextual work. Use full pages for long or complex tasks. Modal overlays contain focus, support Escape where safe, and restore focus when closed. |
-| Status and feedback | Use text with semantic color and an icon when useful. Announce status changes to assistive technology. Use transient toasts for brief confirmations and persistent inline feedback for errors, delayed work, and outcomes that require action. |
-| Loading and recovery | Preserve dimensions with lightweight placeholders on first load. Keep existing content visible during safe refreshes and mark it as updating. Explain first-use, no-match, access, and failure states distinctly. Offer a relevant next action or retry. On success show the outcome and any next step. |
-| Destructive action | Name the action, target, and consequence. Prefer undo when genuinely reversible. Confirm irreversible or material changes, state scope and affected count for bulk actions, and give safe initial focus. Use stronger confirmation only when the impact warrants it. |
+- **Dashboard:** Lead with actionable tasks, deadlines, exceptions, and role-scoped module shortcuts.
+- **Directory & Tables:** Scoped search, active filter chips, clear-all, server-side pagination/sorting/filtering, semantic `<table>` with `36px+` row density, and bounded horizontal scroll or card lists on mobile.
+- **Record Detail:** Lead with identity, status badge, scope, and common actions; use local tabs for related views and drawers for contextual inspection.
+- **Forms & Destructive Actions:** Persistent labels, field/submit validation, focus management on error, and explicit consequence confirmation dialogs with safe initial focus.
+- **Individual, Bulk & Spreadsheet Workflows:** Distinguish page selection from filtered-population selection, preview valid/invalid/duplicate counts before batch execution, and provide downloadable row-level errors and retry without duplicating committed records.
 
-### Individual, bulk, and spreadsheet workflows
+## 8. Accessibility
 
-Provide a visible row or record action for individual work. For batch work show checkboxes, a selection count, and a contextual action bar. Distinguish “select this page” from “select all matching records”. Make cross-page selection explicit, show the active filter scope and exclusions, and clear or require reconfirmation when the scope changes. Preview affected records or counts before applying consequential changes.
-
-For imports, offer a template and accepted format. Validate uploaded rows before applying changes. Preview counts for valid, invalid, duplicate, and skipped rows, with source row number, record identifier, field, reason, and suggested correction. State whether valid rows may proceed or the entire batch must pass. Show progress and the final applied, skipped, and failed counts. Allow download of row errors and retry of eligible failures without duplicating successful changes.
-
-For exports, identify the scope, columns, and format before launch. Give users persistent access to progress and completion for work that outlasts the current page, where the workflow requires it. Use server batch operations for imports and group changes, and refresh affected views when outcomes are known.
-
-## Responsive behavior
-
-| Width | Shell and content |
-|---|---|
-| 1024 px and up | Desktop workspace with expanded or collapsed sidebar, contextual toolbars, and optional split views where space permits. Give tables and forms priority for horizontal space. |
-| 768–1023 px | Compact rail or drawer. Allow toolbars to wrap, put secondary filters in a visible filter control with active count, and use a full-width detail view when a split view constrains either pane. |
-| Below 768 px | Single column, navigation drawer, compact header, and prominent daily actions. Use full-screen detail and filter views when needed. Keep Student and Parent Portals, account/profile, essential dashboards, and suitable daily tasks fully usable by touch. |
-
-Let content fit determine when each pattern changes. Use labeled record summaries for simple lists. Keep comparable data in scrollable semantic tables with the key identifier visible where practical. Preserve filters and selection context when switching layouts. For complex administrative grids, spreadsheets, or large batches that require a wider workspace, explain the desktop requirement and provide useful viewing or progress on small screens where possible.
-
-## Accessibility
-
-Target [WCAG 2.2 AA](https://www.w3.org/TR/WCAG22/). Provide landmarks, a skip link, ordered headings, logical focus, and a persistent visible focus outline. Keep sticky headers and action bars clear of focused controls. All essential actions work by keyboard and have alternatives to drag or hover. Use accessible names, native semantics where possible, and announced state changes. Preserve form labels and associate guidance and errors with their fields.
-
-Check both themes and interactive states for at least 4.5:1 contrast for normal text, 3:1 for large text, and 3:1 where required for meaningful control boundaries and graphics. Use 24 × 24 CSS px minimum targets as the product default and aim for 44 × 44 on touch surfaces. Check text resizing, 320 CSS px reflow with bounded scrolling for inherently two-dimensional content, screen reader reading order, and reduced-motion behavior. Phase acceptance includes manual keyboard and representative screen reader checks alongside automated accessibility checks.
+- **Target ([WCAG 2.2 AA](https://www.w3.org/TR/WCAG22/)):** Semantic landmarks (`header`, `nav`, `main`, `aside`, `footer`), skip link, strict heading hierarchy (`h1` -> `h2` -> `h3`), visible `2px` solid focus outlines, >= `4.5:1` text contrast and >= `3:1` UI boundary contrast in both Light and Dark themes, `24x24px` minimum (`44x44px` touch) targets, `320px` reflow without horizontal overflow, live region announcements, and `prefers-reduced-motion` support.
+- **Verification:** Phase acceptance includes automated `axe-core` checks alongside manual keyboard and representative screen reader checks.
 
 ## Performance and acceptance
 
-- Keep the initial shell small. Split by route and defer secondary panels, Recharts, and spreadsheet features to the routes or actions that need them. Review compressed initial and route JavaScript sizes against the prior baseline. Investigate growth and justify new dependencies.
-- Use TanStack Query keys scoped to the authorized session and relevant context, including filters, sort, and page. Set freshness by data volatility, prefetch likely routes selectively, and invalidate affected keys after writes. Clear or isolate session data on account or access-context changes. Keep prior results across safe page changes, cancel superseded search requests, deduplicate fetches, and start independent requests in parallel. Prefetch only where it avoids visible delay without creating routine waste.
-- Use indexed server queries and stable ordering for large lists. Virtualize when profiling shows a benefit and preserve focus and semantics. Keep transient state local, use stable keys and props where measured, and profile unnecessary renders before adding memoization. Reserve dimensions during loading, avoid main-thread transformations on large payloads, and use batch requests for large operations.
-- Keep [AGENDA.md](AGENDA.md#performance-and-usability) as the source of the six engineering targets. During implementation, record scenarios, data volume, device/browser, network, build, cache condition, sample count, and results. Use production builds and representative datasets, including 10,000+ students and realistic bulk cohorts where applicable. Include a typical campus desktop and representative mobile and network conditions for supported workflows.
-- Measure cached navigation from activation to usable destination with warm route and data caches. Measure read and write API p95 from server request receipt through response completion over repeated representative requests, with environment and concurrency recorded. Measure search from committed input or query dispatch as separately labeled timings through visible results, including debounce in the user-facing timing. Capture cold-load LCP and representative interactive INP with browser performance tooling. Identify lab measurements and use field percentiles when data is available.
-- Apply the mandatory phase acceptance requirements in [AGENDA.md](AGENDA.md#progressive-planning-policy). Review complete workflows, visual and interaction behavior, keyboard and responsive behavior, measured performance against relevant targets, and bundle changes. Record evidence and any missed target or unmeasured scenario in the handoff. Documentation and token checks alone do not establish application accessibility or performance compliance.
+- **Targets ([AGENDA.md](AGENDA.md#performance-and-usability)):** Route-level lazy loading, small initial JS/CSS shell, TanStack Query session-scoped keys, server-side pagination, and zero avoidable network fetches on warm navigation. Engineering targets: cached navigation < `150ms`, read API p95 < `200ms`, write API p95 < `400ms`, search < `300ms`, cold LCP < `2.5s`, INP < `200ms`. Measure against production builds with representative datasets (including 10,000+ students) and record scenarios, sample counts, and results at phase checkpoints.
+
+## 9. Reference Stitch designs & unreferenced design decisions
+
+- **Stitch Project:** `projects/9416825659416596720` (*Institutional ERP UI/UX Redesign*), Design System `Linga University ERP — Crimson Chancellor`.
+- **Reference Screens:** `Sign In` (`node_10692059455522514119` desktop, `node_10092047867341922258` mobile), `Reset Temporary Password` (`node_13325503017515358747` desktop, `node_13127352144868523545` mobile), `My Workspace` (`node_16562831851133762721` desktop, `node_4416990789905078104` mobile), `My Profile` (`node_17247965320924185106` desktop, `node_10004153505894357156` mobile).
+- **Decisions made without explicit Stitch mockups:**
+  - *Icons:* Converted Stitch's external CDN Material Symbols to self-hosted `lucide-react` SVG icons for zero external network dependency and bundle tree-shaking.
+  - *Fonts:* Self-hosted via `@fontsource*` instead of Google Fonts CDN links to satisfy offline/CSP deployment requirements.
+  - *Non-functional & placeholder exclusions:* Omitted Stitch's placeholder `"Forgot password?"` link, fabricated `"3 pending requests"` badge, unimplemented module cards (`Academics`, `Examinations`, `Finances`, `Fees`, `Transport`), and hardcoded external URL (`lingauniversity.edu`), rendering only authorized functional routes (`Fusion IAM`, `My Profile`, `Temporary Access`) and optional `institution.websiteUrl`.
+  - *Password policy checklist:* Aligned the Reset Temporary Password checklist with actual backend validation (`8–256` characters, different from current/temporary password, confirmation match) rather than unverified complexity rules.
+  - *Account menu & mobile drawer:* Kept the interactive account dropdown on the Stitch user pill (for `My Profile` / `Sign out`) and a modal `<dialog>` mobile drawer (for keyboard focus trapping and Escape restoration).

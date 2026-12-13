@@ -7,8 +7,9 @@ import {
 } from "react";
 import { institution } from "./institution";
 
-type Appearance = "light" | "dark" | "system";
+export type Appearance = "light" | "dark" | "system";
 const storageKey = "great-erp.appearance";
+
 function initial(): Appearance {
   try {
     const value = localStorage.getItem(storageKey);
@@ -19,27 +20,64 @@ function initial(): Appearance {
   }
   return institution.appearance;
 }
+
 const Theme = createContext({
   appearance: "light" as Appearance,
   setAppearance: (_value: Appearance) => {
     void _value;
   },
 });
+
 export const useAppearance = () => useContext(Theme);
+
 export function AppearanceProvider({ children }: { children: ReactNode }) {
   const [appearance, update] = useState(initial);
+
   useEffect(() => {
     const media = matchMedia("(prefers-color-scheme: dark)");
-    function apply() {
-      document.documentElement.classList.toggle(
-        "dark",
-        appearance === "dark" || (appearance === "system" && media.matches),
-      );
+    const root = document.documentElement;
+    const appliedKeys: string[] = [];
+
+    function applyOverrides(isDark: boolean) {
+      for (const key of appliedKeys.splice(0)) {
+        root.style.removeProperty(key);
+      }
+      const overrides = isDark
+        ? institution.themeOverrides.dark
+        : institution.themeOverrides.light;
+      if (!overrides) return;
+      for (const [key, value] of Object.entries(overrides)) {
+        if (typeof value === "string" && value) {
+          root.style.setProperty(key, value);
+          appliedKeys.push(key);
+        }
+      }
     }
+
+    function apply() {
+      const isDark =
+        appearance === "dark" || (appearance === "system" && media.matches);
+      root.classList.toggle("dark", isDark);
+      applyOverrides(isDark);
+    }
+
     apply();
     media.addEventListener("change", apply);
-    return () => media.removeEventListener("change", apply);
+    return () => {
+      media.removeEventListener("change", apply);
+      for (const key of appliedKeys) {
+        root.style.removeProperty(key);
+      }
+    };
   }, [appearance]);
+
+  useEffect(() => {
+    const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (icon && institution.favicon) {
+      icon.href = institution.favicon;
+    }
+  }, []);
+
   function setAppearance(value: Appearance) {
     try {
       localStorage.setItem(storageKey, value);
@@ -48,6 +86,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     }
     update(value);
   }
+
   return (
     <Theme.Provider value={{ appearance, setAppearance }}>
       {children}
