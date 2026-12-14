@@ -11,40 +11,41 @@ import {
 import { useAuthentication, useIdentity, useSessionEvents } from "./auth";
 import { Button, Feedback, Loading } from "./components/ui";
 import { institution } from "./institution";
+import { preloadRoute, routeLoaders } from "./route-loaders";
 
-const Login = lazy(() => import("./routes/login"));
-const InitialPassword = lazy(() => import("./routes/initial-password"));
-const Shell = lazy(() => import("./routes/shell"));
-const Workspace = lazy(() => import("./routes/workspace"));
-const Profile = lazy(() => import("./routes/profile"));
-const UserDirectory = lazy(() => import("./iam/directory"));
-const BulkOperations = lazy(() => import("./iam/bulk"));
-const CreateUser = lazy(() => import("./iam/create-user"));
-const UserDetails = lazy(() => import("./iam/user-details"));
-const AccessProfiles = lazy(() => import("./iam/access/profiles"));
+const Login = lazy(routeLoaders.login);
+const InitialPassword = lazy(routeLoaders.initialPassword);
+const Shell = lazy(routeLoaders.shell);
+const Workspace = lazy(routeLoaders.workspace);
+const Profile = lazy(routeLoaders.profile);
+const UserDirectory = lazy(routeLoaders.userDirectory);
+const BulkOperations = lazy(routeLoaders.bulkOperations);
+const CreateUser = lazy(routeLoaders.createUser);
+const UserDetails = lazy(routeLoaders.userDetails);
+const AccessProfiles = lazy(routeLoaders.accessProfiles);
 const ProfileDetails = lazy(() =>
-  import("./iam/access/profiles").then((module) => ({
+  routeLoaders.accessProfiles().then((module) => ({
     default: module.ProfileDetails,
   })),
 );
 const ProfileEditor = lazy(() =>
-  import("./iam/access/profiles").then((module) => ({
+  routeLoaders.accessProfiles().then((module) => ({
     default: module.ProfileEditor,
   })),
 );
 const DefaultAccess = lazy(() =>
-  import("./iam/access/profiles").then((module) => ({
+  routeLoaders.accessProfiles().then((module) => ({
     default: module.DefaultAccessPage,
   })),
 );
-const AccessAssignments = lazy(() => import("./iam/access/assignments"));
-const TemporaryAccess = lazy(() => import("./iam/access/temporary"));
+const AccessAssignments = lazy(routeLoaders.accessAssignments);
+const TemporaryAccess = lazy(routeLoaders.temporaryAccess);
 
-const IamOverview = lazy(() => import("./iam/overview"));
-const IamUserAccess = lazy(() => import("./iam/user-access"));
-const IamActivity = lazy(() => import("./iam/activity"));
+const IamOverview = lazy(routeLoaders.iamOverview);
+const IamUserAccess = lazy(routeLoaders.iamUserAccess);
+const IamActivity = lazy(routeLoaders.iamActivity);
 const IamActivityDetails = lazy(() =>
-  import("./iam/activity").then((module) => ({
+  routeLoaders.iamActivity().then((module) => ({
     default: module.ActivityDetails,
   })),
 );
@@ -120,6 +121,9 @@ function NotFound() {
 export function App() {
   useSessionEvents();
   const { pathname } = useLocation();
+  useEffect(() => {
+    preloadRoute(pathname);
+  }, [pathname]);
   useEffect(() => {
     const titles: Record<string, string> = {
       "/login": "Sign in",

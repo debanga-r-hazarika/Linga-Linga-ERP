@@ -2,6 +2,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
   Download,
   FileSpreadsheet,
   Plus,
@@ -113,14 +115,22 @@ function Pager({
   if (pages <= 1) return null;
   return (
     <div className="bulk-pager" aria-label="Pagination">
-      <Button disabled={page <= 1} onClick={() => setPage(page - 1)}>
-        Previous
+      <Button
+        disabled={page <= 1}
+        aria-label="Previous page"
+        onClick={() => setPage(page - 1)}
+      >
+        <ChevronLeft size={15} strokeWidth={1.75} aria-hidden="true" />
       </Button>
       <span>
         Page {page} of {pages}
       </span>
-      <Button disabled={page >= pages} onClick={() => setPage(page + 1)}>
-        Next
+      <Button
+        disabled={page >= pages}
+        aria-label="Next page"
+        onClick={() => setPage(page + 1)}
+      >
+        <ChevronRight size={15} strokeWidth={1.75} aria-hidden="true" />
       </Button>
     </div>
   );
@@ -406,7 +416,8 @@ function StartOperation({
               disabled={busy || (operation === "create" && !category)}
               onClick={() => void download()}
             >
-              <Download size={16} /> Download Template
+              <Download size={15} strokeWidth={1.65} aria-hidden="true" />{" "}
+              <span>Download Template</span>
             </Button>
             {credentialOperation(operation) && (
               <Feedback tone="info">
@@ -529,11 +540,14 @@ function BatchHistory({ operations }: { operations: BulkOperation[] }) {
       {list.isPending && <Loading label="Loading batches…" />}
       {list.isError && <Feedback>{userError(list.error)}</Feedback>}
       {list.data && !list.data.items.length && (
-        <p className="bulk-muted">
-          {term || status || operation
-            ? "No matching batches."
-            : "New batches will appear here after review."}
-        </p>
+        <div className="iam-empty">
+          <FileSpreadsheet size={24} strokeWidth={1.65} aria-hidden="true" />
+          <p>
+            {term || status || operation
+              ? "No matching batches."
+              : "New batches will appear here after review."}
+          </p>
+        </div>
       )}
       {!!list.data?.items.length && (
         <>
@@ -939,7 +953,9 @@ function BatchDetails({ id }: { id: string }) {
             {rows.isPending && <Loading label="Loading records…" />}
             {rows.isError && <Feedback>{userError(rows.error)}</Feedback>}
             {rows.data && !rows.data.total && (
-              <p>No records match these filters.</p>
+              <div className="iam-empty">
+                <p>No records match these filters.</p>
+              </div>
             )}
             {!!rows.data?.items.length && (
               <>

@@ -8,11 +8,12 @@ import {
   ShieldCheck,
   type LucideIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import { useIdentity } from "../auth";
 import { Avatar, Button, Card, EmptyState } from "../components/ui";
 import { categoryLabels, institution } from "../institution";
+import { preloadRoute } from "../route-loaders";
 
 type WorkspaceModule = {
   id: string;
@@ -26,77 +27,85 @@ type WorkspaceModule = {
   Icon: LucideIcon;
 };
 
+const dateFormatter = new Intl.DateTimeFormat(institution.locale, {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+  timeZone: institution.timeZone,
+});
+
 export default function Workspace() {
   const person = useIdentity().data;
   const [search, setSearch] = useState("");
-  if (!person) return null;
 
   const hasIam = Boolean(
-    person.iamOverview ||
-    person.userManagement ||
-    person.bulkOperations ||
-    person.accessProfiles ||
-    person.accessAssignments ||
-    person.userAccess ||
-    person.activityHistory,
+    person?.iamOverview ||
+    person?.userManagement ||
+    person?.bulkOperations ||
+    person?.accessProfiles ||
+    person?.accessAssignments ||
+    person?.userAccess ||
+    person?.activityHistory,
   );
 
-  const modules: WorkspaceModule[] = [];
-  if (hasIam) {
-    modules.push({
-      id: "fusion-iam",
-      title: "Fusion IAM",
-      subtitle: "Users & access",
-      description: "Manage user accounts, roles, and activity.",
-      footerLabel: "Access control",
-      footerAction: "Open Fusion IAM",
-      to: "/iam",
-      keywords:
-        "fusion iam user management access profiles assignments bulk operations activity history",
-      Icon: ShieldCheck,
+  const modules = useMemo<WorkspaceModule[]>(() => {
+    const list: WorkspaceModule[] = [];
+    if (hasIam) {
+      list.push({
+        id: "fusion-iam",
+        title: "Fusion IAM",
+        subtitle: "Users & access",
+        description: "Manage user accounts, roles, and activity.",
+        footerLabel: "Access control",
+        footerAction: "Open Fusion IAM",
+        to: "/iam",
+        keywords:
+          "fusion iam user management access profiles assignments bulk operations activity history",
+        Icon: ShieldCheck,
+      });
+    } else {
+      list.push({
+        id: "my-profile",
+        title: "My Profile",
+        subtitle: "Account & settings",
+        description: "Update your password, sessions, and theme.",
+        footerLabel: "Account",
+        footerAction: "Open profile",
+        to: "/profile",
+        keywords:
+          "my profile account security password sessions preferences theme",
+        Icon: CircleUserRound,
+      });
+    }
+
+    list.push({
+      id: "temporary-access",
+      title: "Temporary Access",
+      subtitle: "Short-term access",
+      description: "View temporary access shared with or by you.",
+      footerLabel: "Access",
+      footerAction: "View access",
+      to: "/profile/temporary-access",
+      keywords: "temporary access delegation grants permissions",
+      Icon: Clock,
     });
-  } else {
-    modules.push({
-      id: "my-profile",
-      title: "My Profile",
-      subtitle: "Account & settings",
-      description: "Update your password, sessions, and theme.",
-      footerLabel: "Account",
-      footerAction: "Open profile",
-      to: "/profile",
-      keywords:
-        "my profile account security password sessions preferences theme",
-      Icon: CircleUserRound,
-    });
-  }
+    return list;
+  }, [hasIam]);
 
-  modules.push({
-    id: "temporary-access",
-    title: "Temporary Access",
-    subtitle: "Short-term access",
-    description: "View temporary access shared with or by you.",
-    footerLabel: "Access",
-    footerAction: "View access",
-    to: "/profile/temporary-access",
-    keywords: "temporary access delegation grants permissions",
-    Icon: Clock,
-  });
+  const visibleModules = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return query
+      ? modules.filter((mod) =>
+          `${mod.title} ${mod.subtitle} ${mod.description} ${mod.keywords}`
+            .toLowerCase()
+            .includes(query),
+        )
+      : modules;
+  }, [modules, search]);
 
-  const query = search.trim().toLowerCase();
-  const visibleModules = query
-    ? modules.filter((mod) =>
-        `${mod.title} ${mod.subtitle} ${mod.description} ${mod.keywords}`
-          .toLowerCase()
-          .includes(query),
-      )
-    : modules;
+  if (!person) return null;
 
-  const formattedDate = new Intl.DateTimeFormat(institution.locale, {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    timeZone: institution.timeZone,
-  }).format(new Date());
+  const formattedDate = dateFormatter.format(new Date());
 
   return (
     <div className="flex flex-col gap-4">
@@ -166,6 +175,8 @@ export default function Workspace() {
                   <Link
                     key={mod.id}
                     to={mod.to}
+                    onMouseEnter={() => preloadRoute(mod.to)}
+                    onFocus={() => preloadRoute(mod.to)}
                     className="group h-full bg-card border border-border hover:border-primary rounded-md p-4 flex flex-col justify-between gap-3 no-underline transition-colors duration-120 ease-out"
                   >
                     <header className="flex items-start justify-between gap-2.5">

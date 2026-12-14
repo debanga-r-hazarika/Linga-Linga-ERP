@@ -1,7 +1,9 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Button, Dialog, Feedback, Field } from "../../components/ui";
 import { userError } from "../api";
+import { AccessStatusPill } from "../components";
 import {
   accessRequest,
   dateLabel,
@@ -95,7 +97,8 @@ export default function TemporaryAccessPage() {
         actions={
           Boolean(query.data?.sources.length) && (
             <Button variant="primary" onClick={() => setOpen(true)}>
-              Grant Temporary Access
+              <Plus size={15} strokeWidth={1.75} aria-hidden="true" />
+              <span>Grant Temporary Access</span>
             </Button>
           )
         }
@@ -122,17 +125,7 @@ export default function TemporaryAccessPage() {
                           {entry.title} · {entry.name}
                         </strong>
                         <div className="flex flex-wrap items-center gap-2 mt-1">
-                          <span
-                            className={
-                              "iam-status " +
-                              (entry.status === "Effective"
-                                ? "iam-status-active"
-                                : "")
-                            }
-                          >
-                            <span aria-hidden="true" />
-                            {entry.status}
-                          </span>
+                          <AccessStatusPill status={entry.status} />
                           <span>
                             {scopeLabel(entry.scope)} · Until{" "}
                             {dateLabel(entry.expiresAt)}
@@ -163,17 +156,7 @@ export default function TemporaryAccessPage() {
                           {entry.title} from {entry.name}
                         </strong>
                         <div className="flex flex-wrap items-center gap-2 mt-1">
-                          <span
-                            className={
-                              "iam-status " +
-                              (entry.status === "Effective"
-                                ? "iam-status-active"
-                                : "")
-                            }
-                          >
-                            <span aria-hidden="true" />
-                            {entry.status}
-                          </span>
+                          <AccessStatusPill status={entry.status} />
                           <span>
                             {scopeLabel(entry.scope)} · Until{" "}
                             {dateLabel(entry.expiresAt)}

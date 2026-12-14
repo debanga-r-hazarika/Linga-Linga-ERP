@@ -6,13 +6,13 @@ import type {
   IamPage,
   InspectablePermission,
 } from "@great/shared";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { Loading } from "../components/ui";
 import { useIdentity } from "../auth";
 import { dateLabel, moduleLabel, scopeLabel } from "./access/api";
 import { categoryLabels, statusLabels, userHref } from "./api";
-import { StatusBadge } from "./components";
+import { AccessStatusPill, StatusBadge } from "./components";
 import {
   IamHeading,
   QueryState,
@@ -232,7 +232,9 @@ function AccessDirectory() {
                               ))}
                             </ul>
                           ) : (
-                            !account.superuser && <span>Inactive</span>
+                            !account.superuser && (
+                              <AccessStatusPill status="Inactive" />
+                            )
                           )}
                         </td>
                       )}
@@ -278,21 +280,7 @@ function SourceRow({ source }: { source: AccessSource }) {
         {source.expiresAt && <small>Until {dateLabel(source.expiresAt)}</small>}
       </td>
       <td>
-        <span
-          className={
-            "iam-status " +
-            (source.status === "Effective"
-              ? "iam-status-active"
-              : source.status === "Scheduled"
-                ? "iam-status-suspended"
-                : source.status === "Revoked" || source.status === "Expired"
-                  ? "iam-status-deactivated"
-                  : "")
-          }
-        >
-          <span aria-hidden="true" />
-          {source.status}
-        </span>
+        <AccessStatusPill status={source.status} />
         <small>{source.reason}</small>
       </td>
       <td>
@@ -396,58 +384,76 @@ function Permissions({ sources }: { sources: AccessSource[] }) {
   const [module, setModule] = useState("");
   const [status, setStatus] = useState("effective");
   const [page, setPage] = useState(1);
-  const groups = new Map<
-    string,
-    {
-      permission: InspectablePermission;
-      scope: string;
-      sources: AccessSource[];
-      effective: boolean;
+
+  const { rows, modules } = useMemo(() => {
+    const groups = new Map<
+      string,
+      {
+        permission: InspectablePermission;
+        scope: string;
+        sources: AccessSource[];
+        effective: boolean;
+      }
+    >();
+    for (const source of sources) {
+      for (const permission of source.permissions) {
+        const scope = scopeLabel(source.scope);
+        const normalized =
+          source.scope?.type === "institution" && source.scope.targetCategories
+            ? {
+                ...source.scope,
+                targetCategories: [...source.scope.targetCategories].sort(),
+              }
+            : source.scope;
+        const key = JSON.stringify([permission.id, normalized ?? source.id]);
+        const effective = source.effectivePermissionIds.includes(permission.id);
+        const entry = groups.get(key);
+        if (entry) {
+          entry.sources.push(source);
+          entry.effective ||= effective;
+        } else
+          groups.set(key, { permission, scope, sources: [source], effective });
+      }
     }
-  >();
-  for (const source of sources) {
-    for (const permission of source.permissions) {
-      const scope = scopeLabel(source.scope);
-      const normalized =
-        source.scope?.type === "institution" && source.scope.targetCategories
-          ? {
-              ...source.scope,
-              targetCategories: [...source.scope.targetCategories].sort(),
-            }
-          : source.scope;
-      const key = JSON.stringify([permission.id, normalized ?? source.id]);
-      const effective = source.effectivePermissionIds.includes(permission.id);
-      const entry = groups.get(key);
-      if (entry) {
-        entry.sources.push(source);
-        entry.effective ||= effective;
-      } else
-        groups.set(key, { permission, scope, sources: [source], effective });
-    }
-  }
-  const rows = [...groups.values()];
-  const modules = [
-    ...new Set(rows.map((item) => item.permission.module)),
-  ].sort();
-  const filtered = rows
-    .filter(
-      (entry) =>
-        (!module || entry.permission.module === module) &&
-        (status === "all" || entry.effective === (status === "effective")) &&
-        [
-          entry.permission.label,
-          entry.scope,
-          ...entry.sources.map((source) => source.profile),
-        ].some((value) =>
-          value.toLocaleLowerCase().includes(search.toLocaleLowerCase().trim()),
-        ),
-    )
-    .sort(
-      (a, b) =>
-        a.permission.module.localeCompare(b.permission.module) ||
-        a.permission.label.localeCompare(b.permission.label),
-    );
+    const allRows = [...groups.values()];
+    const allModules = [
+      ...new Set(allRows.map((item) => item.permission.module)),
+    ].sort();
+    return { rows: allRows, modules: allModules };
+  }, [sources]);
+
+  const filtered = useMemo(() => {
+    const needle = search.toLocaleLowerCase().trim();
+    return rows
+      .filter(
+        (entry) =>
+          (!module || entry.permission.module === module) &&
+          (status === "all" || entry.effective === (status === "effective")) &&
+          (!needle ||
+            [
+              entry.permission.label,
+              entry.scope,
+              ...entry.sources.map((source) => source.profile),
+            ].some((value) => value.toLocaleLowerCase().includes(needle))),
+      )
+      .sort(
+        (a, b) =>
+          a.permission.module.localeCompare(b.permission.module) ||
+          a.permission.label.localeCompare(b.permission.label),
+      );
+  }, [rows, module, status, search]);
+
   const pageRows = filtered.slice((page - 1) * 25, page * 25);
+  const groupedPageRows = useMemo(() => {
+    const map = new Map<string, typeof pageRows>();
+    for (const row of pageRows) {
+      const list = map.get(row.permission.module);
+      if (list) list.push(row);
+      else map.set(row.permission.module, [row]);
+    }
+    return [...map];
+  }, [pageRows]);
+
   return (
     <section
       className="iam-panel"
@@ -500,64 +506,50 @@ function Permissions({ sources }: { sources: AccessSource[] }) {
               <th scope="col">Access sources and validity</th>
             </tr>
           </thead>
-          {[...new Set(pageRows.map((row) => row.permission.module))].map(
-            (module) => (
-              <tbody key={module}>
-                <tr className="iam-group-row">
-                  <th scope="rowgroup" colSpan={4}>
-                    {moduleLabel(module)}
-                  </th>
+          {groupedPageRows.map(([groupModule, moduleRows]) => (
+            <tbody key={groupModule}>
+              <tr className="iam-group-row">
+                <th scope="rowgroup" colSpan={4}>
+                  {moduleLabel(groupModule)}
+                </th>
+              </tr>
+              {moduleRows.map((row, index) => (
+                <tr key={row.permission.id + ":" + index}>
+                  <th scope="row">{row.permission.label}</th>
+                  <td>{row.scope}</td>
+                  <td>
+                    <AccessStatusPill
+                      status={row.effective ? "Effective" : "Inactive"}
+                    />
+                  </td>
+                  <td>
+                    <details className="iam-source-disclosure">
+                      <summary>
+                        {row.sources.length}{" "}
+                        {row.sources.length === 1 ? "source" : "sources"}
+                      </summary>
+                      <ul className="iam-inline-list">
+                        {row.sources.map((source) => (
+                          <li key={source.id}>
+                            <strong>{source.profile}</strong>
+                            <small>
+                              {sourceLabels[source.type]} · {source.status}
+                            </small>
+                            {source.startsAt && (
+                              <small>From {dateLabel(source.startsAt)}</small>
+                            )}
+                            {source.expiresAt && (
+                              <small>Until {dateLabel(source.expiresAt)}</small>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  </td>
                 </tr>
-                {pageRows
-                  .filter((row) => row.permission.module === module)
-                  .map((row, index) => (
-                    <tr key={index}>
-                      <th scope="row">{row.permission.label}</th>
-                      <td>{row.scope}</td>
-                      <td>
-                        <span
-                          className={
-                            "iam-status " +
-                            (row.effective ? "iam-status-active" : "")
-                          }
-                        >
-                          <span aria-hidden="true" />
-                          {row.effective ? "Effective" : "Inactive"}
-                        </span>
-                      </td>
-                      <td>
-                        <details className="iam-source-disclosure">
-                          <summary>
-                            {row.sources.length}{" "}
-                            {row.sources.length === 1 ? "source" : "sources"}
-                          </summary>
-                          <ul className="iam-inline-list">
-                            {row.sources.map((source) => (
-                              <li key={source.id}>
-                                <strong>{source.profile}</strong>
-                                <small>
-                                  {sourceLabels[source.type]} · {source.status}
-                                </small>
-                                {source.startsAt && (
-                                  <small>
-                                    From {dateLabel(source.startsAt)}
-                                  </small>
-                                )}
-                                {source.expiresAt && (
-                                  <small>
-                                    Until {dateLabel(source.expiresAt)}
-                                  </small>
-                                )}
-                              </li>
-                            ))}
-                          </ul>
-                        </details>
-                      </td>
-                    </tr>
-                  ))}
-              </tbody>
-            ),
-          )}
+              ))}
+            </tbody>
+          ))}
         </ScrollTable>
       ) : (
         <div className="iam-empty">

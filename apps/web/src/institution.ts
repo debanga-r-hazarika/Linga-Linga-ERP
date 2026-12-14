@@ -7,9 +7,9 @@ export type InstitutionThemeOverrides = {
 
 // Centralized public institutional branding and defaults; never place secrets here.
 export const institution = {
-  name: "Linga University",
-  shortName: "Linga",
-  productName: "THE GREAT ERP",
+  name: "Debanga Hazarika University",
+  shortName: "Deb Uni",
+  productName: "THE HAZARIKA ERP",
   logo: "/favicon.svg",
   favicon: "/favicon.svg",
   emblem: defaultEmblem,

@@ -26,3 +26,5 @@ Phase 00 is closed. Phase 01 and Stages 02.1 through 02.4 were accepted for firs
 
 - Reassess sequencing based on real dependencies when a phase becomes active.
 - Follow the [progressive planning policy](../AGENDA.md#progressive-planning-policy) for phase kickoff, implementation agreement, review, and closure.
+
+The owner authorized Stage 02.6 for the central directory, institutional configuration, advanced bulk management and shared design foundation. Stage 02.7 covers the remaining IAM revision and phase closure.

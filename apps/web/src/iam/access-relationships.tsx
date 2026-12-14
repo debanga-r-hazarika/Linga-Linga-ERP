@@ -1,5 +1,5 @@
 import type { AccessInspection, AccessSourceType } from "@great/shared";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Button } from "../components/ui";
 import { moduleLabel, scopeLabel } from "./access/api";
 import { sourceLabels } from "./user-access";
@@ -15,22 +15,33 @@ export default function AccessRelationships({
   const [scope, setScope] = useState("");
   const [limit, setLimit] = useState(12);
   const [reset, setReset] = useState(0);
-  const modules = [
-    ...new Set(
-      data.sources.flatMap((item) =>
-        item.permissions.map((permission) => permission.module),
+  const { modules, scopes } = useMemo(
+    () => ({
+      modules: [
+        ...new Set(
+          data.sources.flatMap((item) =>
+            item.permissions.map((permission) => permission.module),
+          ),
+        ),
+      ].sort(),
+      scopes: [
+        ...new Set(data.sources.map((item) => scopeLabel(item.scope))),
+      ].sort(),
+    }),
+    [data.sources],
+  );
+  const sources = useMemo(
+    () =>
+      data.sources.filter(
+        (item) =>
+          (!type || item.type === type) &&
+          (!scope || scopeLabel(item.scope) === scope) &&
+          (!module ||
+            item.permissions.some(
+              (permission) => permission.module === module,
+            )),
       ),
-    ),
-  ].sort();
-  const scopes = [
-    ...new Set(data.sources.map((item) => scopeLabel(item.scope))),
-  ].sort();
-  const sources = data.sources.filter(
-    (item) =>
-      (!type || item.type === type) &&
-      (!scope || scopeLabel(item.scope) === scope) &&
-      (!module ||
-        item.permissions.some((permission) => permission.module === module)),
+    [data.sources, type, scope, module],
   );
   return (
     <section className="iam-panel iam-section">

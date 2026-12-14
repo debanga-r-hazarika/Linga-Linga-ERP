@@ -2,15 +2,17 @@ import { ExternalLink } from "lucide-react";
 import type { ReactNode } from "react";
 import { Brand } from "../components/brand";
 import { institution } from "../institution";
+import { useMediaQuery } from "../lib/use-media-query";
 
 export function AuthLayout({ children }: { children: ReactNode }) {
   const hasWebsite = Boolean(institution.websiteUrl);
+  const isDesktop = useMediaQuery("(min-width: 1024px)");
 
   return (
     <div className="min-h-svh grid grid-cols-1 lg:grid-cols-12 bg-surface text-foreground">
       {/* Desktop Left Institutional Brand Panel */}
       <aside className="hidden lg:flex lg:col-span-5 bg-primary-container text-on-primary-container p-7 flex-col justify-between relative overflow-hidden">
-        {institution.emblem && (
+        {isDesktop && institution.emblem && (
           <div
             className="absolute inset-0 flex items-center justify-center pointer-events-none"
             aria-hidden="true"
@@ -18,6 +20,7 @@ export function AuthLayout({ children }: { children: ReactNode }) {
             <img
               src={institution.emblem}
               alt=""
+              decoding="async"
               className="w-64 h-64 object-contain opacity-15 brightness-0 invert select-none"
             />
           </div>
@@ -54,7 +57,7 @@ export function AuthLayout({ children }: { children: ReactNode }) {
       <div className="lg:col-span-7 flex flex-col justify-between min-h-svh min-w-0 bg-surface">
         {/* Mobile Top Brand Header */}
         <header className="lg:hidden bg-primary-container text-on-primary-container px-4 py-4 relative overflow-hidden">
-          {institution.emblem && (
+          {!isDesktop && institution.emblem && (
             <div
               className="absolute inset-0 flex items-center justify-center pointer-events-none"
               aria-hidden="true"
@@ -62,6 +65,7 @@ export function AuthLayout({ children }: { children: ReactNode }) {
               <img
                 src={institution.emblem}
                 alt=""
+                decoding="async"
                 className="w-28 h-28 object-contain opacity-15 brightness-0 invert select-none"
               />
             </div>

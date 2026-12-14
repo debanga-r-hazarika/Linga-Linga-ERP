@@ -21,6 +21,7 @@ import type {
   UserSort,
 } from "@great/shared";
 import { Avatar, Button, Dialog, Feedback, Loading } from "../components/ui";
+import { useMediaQuery } from "../lib/use-media-query";
 import { bulkDownload, bulkRoot, useBulkCapabilities } from "./bulk-api";
 import {
   actionLabels,
@@ -47,6 +48,7 @@ const columns: { title: string; sort?: UserSort }[] = [
 ];
 
 export default function UserDirectoryPage() {
+  const isMobile = useMediaQuery("(max-width: 1023px)");
   const [params, setParams] = useSearchParams();
   const field = params.get("search") ?? "";
   const [term, setTerm] = useState(field);
@@ -201,7 +203,7 @@ export default function UserDirectoryPage() {
           aria-label={"Actions for " + row.fullName}
           title="User actions"
         >
-          <Ellipsis size={19} />
+          <Ellipsis size={17} strokeWidth={1.75} aria-hidden="true" />
         </summary>
         <div className="iam-row-popover">
           <Link to={userHref(row.accountId)} state={{ returnTo }}>
@@ -451,7 +453,7 @@ export default function UserDirectoryPage() {
         )}
         {data && !data.users.length && (
           <div className="iam-empty">
-            <UsersRound size={25} aria-hidden="true" />
+            <UsersRound size={24} strokeWidth={1.65} aria-hidden="true" />
             <h2>
               {field || filterStatus ? "No matching users" : "No users to show"}
             </h2>
@@ -474,146 +476,157 @@ export default function UserDirectoryPage() {
         )}
         {data && data.users.length > 0 && (
           <>
-            <div className="iam-table-wrap">
-              <table className="iam-table">
-                <caption className="sr-only">Institutional users</caption>
-                <thead>
-                  <tr>
-                    <th className="iam-check" scope="col">
-                      <input
-                        type="checkbox"
-                        ref={(input) => {
-                          if (input)
-                            input.indeterminate =
-                              selectedIds.length > 0 &&
-                              selectedIds.length < pageIds.length;
-                        }}
-                        aria-label="Select all users on this page"
-                        aria-checked={
-                          selectedIds.length > 0 &&
-                          selectedIds.length < pageIds.length
-                            ? "mixed"
-                            : undefined
-                        }
-                        checked={selectedIds.length === pageIds.length}
-                        onChange={(event) =>
-                          selectMany(pageIds, event.target.checked)
-                        }
-                      />
-                    </th>
-                    {columns.map((column) => (
-                      <th
-                        key={column.title}
-                        scope="col"
-                        aria-sort={
-                          column.sort === sort
-                            ? direction === "asc"
-                              ? "ascending"
-                              : "descending"
-                            : undefined
-                        }
-                      >
-                        {column.sort ? (
-                          <button
-                            onClick={() =>
-                              change({
-                                sort: column.sort!,
-                                direction:
-                                  sort === column.sort && direction === "asc"
-                                    ? "desc"
-                                    : "asc",
-                              })
-                            }
-                          >
-                            {column.title}
-                            {column.sort === sort &&
-                              (direction === "asc" ? (
-                                <ArrowUp size={13} />
-                              ) : (
-                                <ArrowDown size={13} />
-                              ))}
-                          </button>
-                        ) : (
-                          column.title
-                        )}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.users.map((row) => (
-                    <tr
-                      key={row.accountId}
-                      data-selected={selectedIds.includes(row.accountId)}
-                    >
-                      <td className="iam-check">
+            {!isMobile ? (
+              <div className="iam-table-wrap">
+                <table className="iam-table">
+                  <caption className="sr-only">Institutional users</caption>
+                  <thead>
+                    <tr>
+                      <th className="iam-check" scope="col">
                         <input
-                          aria-label={"Select " + row.fullName}
                           type="checkbox"
-                          checked={selectedIds.includes(row.accountId)}
+                          ref={(input) => {
+                            if (input)
+                              input.indeterminate =
+                                selectedIds.length > 0 &&
+                                selectedIds.length < pageIds.length;
+                          }}
+                          aria-label="Select all users on this page"
+                          aria-checked={
+                            selectedIds.length > 0 &&
+                            selectedIds.length < pageIds.length
+                              ? "mixed"
+                              : undefined
+                          }
+                          checked={selectedIds.length === pageIds.length}
                           onChange={(event) =>
-                            select(row.accountId, event.target.checked)
+                            selectMany(pageIds, event.target.checked)
                           }
                         />
-                      </td>
-                      <th scope="row">
+                      </th>
+                      {columns.map((column) => (
+                        <th
+                          key={column.title}
+                          scope="col"
+                          aria-sort={
+                            column.sort === sort
+                              ? direction === "asc"
+                                ? "ascending"
+                                : "descending"
+                              : undefined
+                          }
+                        >
+                          {column.sort ? (
+                            <button
+                              onClick={() =>
+                                change({
+                                  sort: column.sort!,
+                                  direction:
+                                    sort === column.sort && direction === "asc"
+                                      ? "desc"
+                                      : "asc",
+                                })
+                              }
+                            >
+                              {column.title}
+                              {column.sort === sort &&
+                                (direction === "asc" ? (
+                                  <ArrowUp
+                                    size={13}
+                                    strokeWidth={1.75}
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <ArrowDown
+                                    size={13}
+                                    strokeWidth={1.75}
+                                    aria-hidden="true"
+                                  />
+                                ))}
+                            </button>
+                          ) : (
+                            column.title
+                          )}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.users.map((row) => (
+                      <tr
+                        key={row.accountId}
+                        data-selected={selectedIds.includes(row.accountId)}
+                      >
+                        <td className="iam-check">
+                          <input
+                            aria-label={"Select " + row.fullName}
+                            type="checkbox"
+                            checked={selectedIds.includes(row.accountId)}
+                            onChange={(event) =>
+                              select(row.accountId, event.target.checked)
+                            }
+                          />
+                        </td>
+                        <th scope="row">
+                          <Link
+                            className="iam-record"
+                            to={userHref(row.accountId)}
+                            state={{ returnTo }}
+                          >
+                            <Avatar name={row.fullName} />
+                            <span>{row.fullName}</span>
+                          </Link>
+                        </th>
+                        <td className="iam-identifier">
+                          {row.institutionalReference}
+                        </td>
+                        <td className="iam-identifier">{row.username}</td>
+                        <td>{categoryLabels[row.category]}</td>
+                        <td>
+                          <StatusBadge status={row.status} />
+                        </td>
+                        <td className="iam-muted">{row.defaultAccess}</td>
+                        <td>{recordActions(row)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <ul className="iam-mobile-list">
+                {data.users.map((row) => (
+                  <li key={row.accountId}>
+                    <div className="iam-mobile-record">
+                      <input
+                        aria-label={"Select " + row.fullName}
+                        type="checkbox"
+                        checked={selectedIds.includes(row.accountId)}
+                        onChange={(event) =>
+                          select(row.accountId, event.target.checked)
+                        }
+                      />
+                      <div>
                         <Link
                           className="iam-record"
                           to={userHref(row.accountId)}
                           state={{ returnTo }}
                         >
-                          <Avatar name={row.fullName} />
-                          <span>{row.fullName}</span>
+                          {row.fullName}
                         </Link>
-                      </th>
-                      <td className="iam-identifier">
-                        {row.institutionalReference}
-                      </td>
-                      <td className="iam-identifier">{row.username}</td>
-                      <td>{categoryLabels[row.category]}</td>
-                      <td>
-                        <StatusBadge status={row.status} />
-                      </td>
-                      <td className="iam-muted">{row.defaultAccess}</td>
-                      <td>{recordActions(row)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <ul className="iam-mobile-list">
-              {data.users.map((row) => (
-                <li key={row.accountId}>
-                  <div className="iam-mobile-record">
-                    <input
-                      aria-label={"Select " + row.fullName}
-                      type="checkbox"
-                      checked={selectedIds.includes(row.accountId)}
-                      onChange={(event) =>
-                        select(row.accountId, event.target.checked)
-                      }
-                    />
-                    <div>
-                      <Link
-                        className="iam-record"
-                        to={userHref(row.accountId)}
-                        state={{ returnTo }}
-                      >
-                        {row.fullName}
-                      </Link>
-                      <p>
-                        {row.institutionalReference} · {row.username}
-                      </p>
+                        <p>
+                          {row.institutionalReference} · {row.username}
+                        </p>
+                      </div>
+                      {recordActions(row)}
                     </div>
-                    {recordActions(row)}
-                  </div>
-                  <div className="iam-mobile-meta">
-                    <span>{categoryLabels[row.category]}</span>
-                    <StatusBadge status={row.status} />
-                  </div>
-                </li>
-              ))}
-            </ul>
+                    <div className="iam-mobile-meta">
+                      <span>{categoryLabels[row.category]}</span>
+                      <StatusBadge status={row.status} />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
           </>
         )}
         {data && (

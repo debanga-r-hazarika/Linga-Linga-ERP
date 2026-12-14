@@ -1,7 +1,9 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
   type ReactNode,
 } from "react";
@@ -78,18 +80,19 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  function setAppearance(value: Appearance) {
+  const setAppearance = useCallback((value: Appearance) => {
     try {
       localStorage.setItem(storageKey, value);
     } catch {
       /* The in-memory preference is still usable. */
     }
     update(value);
-  }
+  }, []);
 
-  return (
-    <Theme.Provider value={{ appearance, setAppearance }}>
-      {children}
-    </Theme.Provider>
+  const contextValue = useMemo(
+    () => ({ appearance, setAppearance }),
+    [appearance, setAppearance],
   );
+
+  return <Theme.Provider value={contextValue}>{children}</Theme.Provider>;
 }

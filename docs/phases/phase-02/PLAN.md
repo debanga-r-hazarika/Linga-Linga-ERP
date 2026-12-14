@@ -1,6 +1,6 @@
 # Phase 02 — Fusion IAM
 
-The owner accepted Phase 01 and Stages 02.1 through 02.4 for first-revision local development. Fusion IAM visual acceptance is provisional. Stage 02.5 is authorized. Stop at its checkpoint for owner review.
+The owner accepted Phase 01 and Stages 02.1 through 02.4 for first-revision local development. Fusion IAM visual acceptance is provisional. Stage 02.6 is authorized by the owner for the final IAM revision. Stage 02.5 and the Crimson Chancellor redesign remain subject to owner review.
 
 Fusion IAM serves a university team of two or three IT operators. Each university has its own deployment and database, sized for 10,000 or more students plus staff, faculty, executives and parents. Use the existing NestJS modular monolith, PostgreSQL, Drizzle and Better Auth. Keep academic, finance, HR, admissions and portal decisions with their owning modules. See [AGENDA](../../../AGENDA.md) and [DESIGN](../../../DESIGN.md).
 
@@ -11,7 +11,8 @@ Fusion IAM serves a university team of two or three IT operators. Each universit
 | 02.3 Access Profiles, Birthright & Delegation | Deliver authorized profile management, assignment, Default Access, assistant and temporary access workflows. Verify previews and revision checks, restricted grants, grounded scopes, expiry and dependent revocation. |
 | 02.4 Bulk Operations & Data Management | Deliver scoped bulk onboarding and approved bulk changes and exports with validation previews, row-level outcomes, bounded processing and per-record enforcement. Verify realistic selection and batch workloads. |
 | 02.5 IAM Workspace & Effective Access | Complete the seven destinations and their workflows. Provide authorized User Access and Activity History, including access sources and resource scope. Refine Fusion IAM UI/UX across the workspace and verify responsive, accessible operational journeys. |
-| 02.6 Scale Verification & Phase Closure | Run integrated security, functional, visual, accessibility and performance reviews with representative institutional volumes. Record evidence, remaining deployment work and owner acceptance before phase closure. |
+| 02.6 Central Directory, Configuration & Advanced Bulk Management | Implement the owner-authorized institutional directory, organizational master data, configurable University ID conventions and identity attributes, advanced bulk workflows, filtering, Excel operations and shared design foundation. Preserve existing authority and operational evidence. |
+| 02.7 IAM Intelligence & Phase Closure | Complete the remaining IAM redesign, access intelligence, audit, reporting, final optimization and phase closure. Detailed planning awaits its authorization. |
 
 ## Foundation decisions
 

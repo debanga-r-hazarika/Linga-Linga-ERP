@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, Search } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { IamHeading } from "../workspace-components";
 import { Button, Feedback, Loading } from "../../components/ui";
 import { userError } from "../api";
@@ -120,22 +120,28 @@ export function PermissionPicker({
   const [search, setSearch] = useState("");
   const [onlySelected, setOnlySelected] = useState(false);
   const term = search.trim().toLowerCase();
-  const selected = new Set(value);
-  const groups = new Map<string, Permission[]>();
-  for (const item of items) {
-    if (onlySelected && !selected.has(item.id)) continue;
-    if (
-      term &&
-      ![item.label, item.description, moduleLabel(item.module), item.resource]
-        .join(" ")
-        .toLowerCase()
-        .includes(term)
-    )
-      continue;
-    const entries = groups.get(item.module) ?? [];
-    entries.push(item);
-    groups.set(item.module, entries);
-  }
+  const selected = useMemo(() => new Set(value), [value]);
+  const groups = useMemo(() => {
+    const next = new Map<
+      string,
+      { item: Permission; reason: string | undefined }[]
+    >();
+    for (const item of items) {
+      if (onlySelected && !selected.has(item.id)) continue;
+      if (
+        term &&
+        ![item.label, item.description, moduleLabel(item.module), item.resource]
+          .join(" ")
+          .toLowerCase()
+          .includes(term)
+      )
+        continue;
+      const entries = next.get(item.module) ?? [];
+      entries.push({ item, reason: unavailable(item) });
+      next.set(item.module, entries);
+    }
+    return next;
+  }, [items, onlySelected, selected, term, unavailable]);
   return (
     <div className="access-stack">
       <div className="access-picker-bar">
@@ -165,16 +171,16 @@ export function PermissionPicker({
         <p className="iam-muted">No matching permissions.</p>
       )}
       {[...groups].map(([module, entries]) => {
-        const available = entries.filter((item) => !unavailable(item));
+        const available = entries.filter((entry) => !entry.reason);
         const all =
           available.length > 0 &&
-          available.every((item) => selected.has(item.id));
+          available.every(({ item }) => selected.has(item.id));
         return (
           <details className="access-permission-group" key={module} open>
             <summary>
               <strong>{moduleLabel(module)}</strong>
               <span>
-                {entries.filter((item) => selected.has(item.id)).length}{" "}
+                {entries.filter(({ item }) => selected.has(item.id)).length}{" "}
                 selected
               </span>
             </summary>
@@ -184,7 +190,7 @@ export function PermissionPicker({
                 className="iam-quiet-link access-group-action"
                 onClick={() => {
                   const next = new Set(value);
-                  for (const item of available)
+                  for (const { item } of available)
                     if (all) next.delete(item.id);
                     else next.add(item.id);
                   onChange([...next]);
@@ -196,39 +202,34 @@ export function PermissionPicker({
               </button>
             )}
             <div className="access-permission-items">
-              {entries.map((item) => {
-                const reason = unavailable(item);
-                return (
-                  <label className="access-permission" key={item.id}>
-                    <input
-                      type="checkbox"
-                      checked={selected.has(item.id)}
-                      disabled={Boolean(
-                        reason &&
-                        (!selected.has(item.id) ||
-                          reason === "Required for everyday account access." ||
-                          reason === "You can view these permissions."),
-                      )}
-                      onChange={(event) =>
-                        onChange(
-                          event.target.checked
-                            ? [...value, item.id]
-                            : value.filter((id) => id !== item.id),
-                        )
-                      }
-                    />
-                    <span>
-                      <strong>{item.label}</strong>
-                      <small>{item.description}</small>
-                      {reason && (
-                        <small className="access-permission-note">
-                          {reason}
-                        </small>
-                      )}
-                    </span>
-                  </label>
-                );
-              })}
+              {entries.map(({ item, reason }) => (
+                <label className="access-permission" key={item.id}>
+                  <input
+                    type="checkbox"
+                    checked={selected.has(item.id)}
+                    disabled={Boolean(
+                      reason &&
+                      (!selected.has(item.id) ||
+                        reason === "Required for everyday account access." ||
+                        reason === "You can view these permissions."),
+                    )}
+                    onChange={(event) =>
+                      onChange(
+                        event.target.checked
+                          ? [...value, item.id]
+                          : value.filter((id) => id !== item.id),
+                      )
+                    }
+                  />
+                  <span>
+                    <strong>{item.label}</strong>
+                    <small>{item.description}</small>
+                    {reason && (
+                      <small className="access-permission-note">{reason}</small>
+                    )}
+                  </span>
+                </label>
+              ))}
             </div>
           </details>
         );
@@ -271,7 +272,7 @@ export function ImpactDetails({
             <div>
               <dt>Effective grants becoming inactive</dt>
               <dd>
-                {impact.effective.effectiveAssignmentsInvalid} assigned �{" "}
+                {impact.effective.effectiveAssignmentsInvalid} assigned ·{" "}
                 {impact.effective.effectiveDelegationsInvalid} temporary
               </dd>
             </div>

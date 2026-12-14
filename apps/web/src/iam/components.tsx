@@ -12,6 +12,26 @@ export function StatusBadge({ status }: { status: DirectoryUser["status"] }) {
   );
 }
 
+const accessStatusClass = (status: string) => {
+  const normalized = status.trim().toLowerCase();
+  return normalized === "effective" || normalized === "active"
+    ? "iam-status-active"
+    : normalized === "scheduled"
+      ? "iam-status-suspended"
+      : normalized === "revoked" || normalized === "expired"
+        ? "iam-status-deactivated"
+        : "";
+};
+
+export function AccessStatusPill({ status }: { status: string }) {
+  return (
+    <span className={`iam-status ${accessStatusClass(status)}`}>
+      <span aria-hidden="true" />
+      {status}
+    </span>
+  );
+}
+
 export function TemporaryPasswordFields({
   errors = {},
 }: {

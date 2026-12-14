@@ -1,9 +1,16 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Layers3, Plus, Search, ShieldCheck } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+} from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import type { IdentityCategory } from "@great/shared";
 import { Button, Dialog, Feedback, Field } from "../../components/ui";
+import { useMediaQuery } from "../../lib/use-media-query";
 import { categoryLabels, userError, userHref } from "../api";
 import {
   accessRequest,
@@ -60,6 +67,7 @@ function editDestination(
 }
 
 export default function ProfilesDirectory() {
+  const isMobile = useMediaQuery("(max-width: 1023px)");
   const [params, setParams] = useSearchParams();
   const query = useAccessQuery<Directory>("/profiles?" + params);
   const search = params.get("search") ?? "";
@@ -182,37 +190,114 @@ export default function ProfilesDirectory() {
           {data &&
             (data.profiles.length ? (
               <>
-                <div
-                  className="access-table-wrap"
-                  role="region"
-                  aria-label="Profile results"
-                  tabIndex={0}
-                >
-                  <table className="access-table">
-                    <caption className="sr-only">Access profiles</caption>
-                    <thead>
-                      <tr>
-                        <th scope="col">Profile</th>
-                        <th scope="col">Eligible categories</th>
-                        <th scope="col">Permissions</th>
-                        <th scope="col">Assigned users</th>
-                        <th scope="col">Availability</th>
-                        {showActions && <th scope="col">Actions</th>}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {data.profiles.map((profile) => {
-                        const edit = editDestination(
-                          profile,
-                          data.canManage &&
-                            profile.categories.every((category) =>
-                              data.managedCategories.includes(category),
-                            ),
-                          data.editableDefaultCategories,
-                        );
-                        return (
-                          <tr key={profile.id}>
-                            <th scope="row">
+                {!isMobile ? (
+                  <div
+                    className="access-table-wrap"
+                    role="region"
+                    aria-label="Profile results"
+                    tabIndex={0}
+                  >
+                    <table className="access-table">
+                      <caption className="sr-only">Access profiles</caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">Profile</th>
+                          <th scope="col">Eligible categories</th>
+                          <th scope="col">Permissions</th>
+                          <th scope="col">Assigned users</th>
+                          <th scope="col">Availability</th>
+                          {showActions && <th scope="col">Actions</th>}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {data.profiles.map((profile) => {
+                          const edit = editDestination(
+                            profile,
+                            data.canManage &&
+                              profile.categories.every((category) =>
+                                data.managedCategories.includes(category),
+                              ),
+                            data.editableDefaultCategories,
+                          );
+                          return (
+                            <tr key={profile.id}>
+                              <th scope="row">
+                                <Link
+                                  to={profilesRoot + "/" + profile.id}
+                                  className="iam-record"
+                                >
+                                  <Layers3
+                                    size={15}
+                                    strokeWidth={1.65}
+                                    aria-hidden="true"
+                                  />
+                                  <span>{profile.name}</span>
+                                </Link>
+                                <small>
+                                  {profileType(profile)} ·{" "}
+                                  {profile.description || "No description"}
+                                </small>
+                              </th>
+                              <td>{categoryText(profile.categories)}</td>
+                              <td>{profile.permissionCount}</td>
+                              <td>
+                                {profile.kind === "baseline"
+                                  ? "Automatic"
+                                  : profile.assignedCount}
+                              </td>
+                              <td>
+                                <span
+                                  className={
+                                    "iam-status " +
+                                    (profile.disabled
+                                      ? ""
+                                      : "iam-status-active")
+                                  }
+                                >
+                                  <span aria-hidden="true" />
+                                  {profile.disabled ? "Disabled" : "Available"}
+                                </span>
+                              </td>
+                              {showActions && (
+                                <td>
+                                  {edit ? (
+                                    <Link
+                                      className="iam-quiet-link"
+                                      to={edit.to}
+                                      aria-label={
+                                        edit.label === "Edit"
+                                          ? "Edit " + profile.name
+                                          : edit.label + " for " + profile.name
+                                      }
+                                    >
+                                      {edit.label}
+                                    </Link>
+                                  ) : (
+                                    <span className="iam-muted">Read only</span>
+                                  )}
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <ul className="iam-mobile-list" aria-label="Access profiles">
+                    {data.profiles.map((profile) => {
+                      const edit = editDestination(
+                        profile,
+                        data.canManage &&
+                          profile.categories.every((category) =>
+                            data.managedCategories.includes(category),
+                          ),
+                        data.editableDefaultCategories,
+                      );
+                      return (
+                        <li key={profile.id} className="access-mobile-card">
+                          <div className="access-mobile-card-head">
+                            <div className="min-w-0">
                               <Link
                                 to={profilesRoot + "/" + profile.id}
                                 className="iam-record"
@@ -224,54 +309,53 @@ export default function ProfilesDirectory() {
                                 />
                                 <span>{profile.name}</span>
                               </Link>
-                              <small>
+                              <p className="mt-1">
                                 {profileType(profile)} ·{" "}
                                 {profile.description || "No description"}
-                              </small>
-                            </th>
-                            <td>{categoryText(profile.categories)}</td>
-                            <td>{profile.permissionCount}</td>
-                            <td>
+                              </p>
+                            </div>
+                            <span
+                              className={
+                                "iam-status shrink-0 " +
+                                (profile.disabled ? "" : "iam-status-active")
+                              }
+                            >
+                              <span aria-hidden="true" />
+                              {profile.disabled ? "Disabled" : "Available"}
+                            </span>
+                          </div>
+                          <div className="access-mobile-card-meta">
+                            <span>{categoryText(profile.categories)}</span>
+                            <span>{profile.permissionCount} permissions</span>
+                            <span>
                               {profile.kind === "baseline"
                                 ? "Automatic"
-                                : profile.assignedCount}
-                            </td>
-                            <td>
-                              <span
-                                className={
-                                  "iam-status " +
-                                  (profile.disabled ? "" : "iam-status-active")
-                                }
-                              >
-                                <span aria-hidden="true" />
-                                {profile.disabled ? "Disabled" : "Available"}
-                              </span>
-                            </td>
-                            {showActions && (
-                              <td>
-                                {edit ? (
-                                  <Link
-                                    className="iam-quiet-link"
-                                    to={edit.to}
-                                    aria-label={
-                                      edit.label === "Edit"
-                                        ? "Edit " + profile.name
-                                        : edit.label + " for " + profile.name
-                                    }
-                                  >
-                                    {edit.label}
-                                  </Link>
-                                ) : (
-                                  <span className="iam-muted">Read only</span>
-                                )}
-                              </td>
-                            )}
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                                : `${profile.assignedCount} assigned`}
+                            </span>
+                            {showActions &&
+                              (edit ? (
+                                <Link
+                                  className="iam-quiet-link ml-auto"
+                                  to={edit.to}
+                                  aria-label={
+                                    edit.label === "Edit"
+                                      ? "Edit " + profile.name
+                                      : edit.label + " for " + profile.name
+                                  }
+                                >
+                                  {edit.label}
+                                </Link>
+                              ) : (
+                                <span className="iam-muted ml-auto">
+                                  Read only
+                                </span>
+                              ))}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
                 <PageControl
                   page={data.page}
                   pageSize={data.pageSize}
@@ -464,35 +548,66 @@ function ProfileForm({
   const [showDefaults, setShowDefaults] = useState(true);
   const client = useQueryClient();
   const navigate = useNavigate();
-  const labels = new Map(permissions.map((entry) => [entry.id, entry.label]));
-  const automatic = permissions.filter(
-    (permission) =>
-      draft.categories.length > 0 &&
-      draft.categories.every((category) =>
-        permission.defaultCategories.includes(category),
-      ),
+  const labels = useMemo(
+    () => new Map(permissions.map((entry) => [entry.id, entry.label])),
+    [permissions],
   );
-  const automaticIds = new Set(automatic.map((permission) => permission.id));
-  const unavailable = (permission: Permission) =>
-    !permission.configurable
-      ? permission.assignment === "system"
-        ? "Reserved for system profiles."
-        : "Outside your permission authority."
-      : !draft.categories.length
-        ? "Select eligible categories first."
-        : !draft.categories.every((category) =>
-              permission.eligibleCategories.includes(category),
-            )
-          ? "Unavailable for the selected categories."
-          : !permission.scopeTypes.some((type) =>
-                permissions.every(
-                  (selectedPermission) =>
-                    !draft.permissions.includes(selectedPermission.id) ||
-                    selectedPermission.scopeTypes.includes(type),
-                ),
+  const { automatic, automaticIds } = useMemo(() => {
+    const auto = permissions.filter(
+      (permission) =>
+        draft.categories.length > 0 &&
+        draft.categories.every((category) =>
+          permission.defaultCategories.includes(category),
+        ),
+    );
+    return {
+      automatic: auto,
+      automaticIds: new Set(auto.map((permission) => permission.id)),
+    };
+  }, [permissions, draft.categories]);
+
+  const allowedScopeTypes = useMemo(() => {
+    if (!draft.permissions.length) return null;
+    const selectedSet = new Set(draft.permissions);
+    let intersection: Set<string> | null = null;
+    for (const permission of permissions) {
+      if (!selectedSet.has(permission.id)) continue;
+      if (intersection === null) {
+        intersection = new Set(permission.scopeTypes);
+      } else {
+        for (const type of intersection) {
+          if (!permission.scopeTypes.includes(type)) intersection.delete(type);
+        }
+      }
+    }
+    return intersection;
+  }, [permissions, draft.permissions]);
+
+  const unavailable = useCallback(
+    (permission: Permission) =>
+      !permission.configurable
+        ? permission.assignment === "system"
+          ? "Reserved for system profiles."
+          : "Outside your permission authority."
+        : !draft.categories.length
+          ? "Select eligible categories first."
+          : !draft.categories.every((category) =>
+                permission.eligibleCategories.includes(category),
               )
-            ? "Choose permissions that share an access scope."
-            : undefined;
+            ? "Unavailable for the selected categories."
+            : allowedScopeTypes !== null &&
+                !permission.scopeTypes.some((type) =>
+                  allowedScopeTypes.has(type),
+                )
+              ? "Choose permissions that share an access scope."
+              : undefined,
+    [draft.categories, allowedScopeTypes],
+  );
+
+  const pickerItems = useMemo(
+    () => permissions.filter((entry) => !automaticIds.has(entry.id)),
+    [permissions, automaticIds],
+  );
   const update = (patch: Partial<ProfileDraft>) => {
     setDraft((current) => ({ ...current, ...patch }));
     setImpact(undefined);
@@ -691,7 +806,7 @@ function ProfileForm({
               </>
             )}
             <PermissionPicker
-              items={permissions.filter((entry) => !automaticIds.has(entry.id))}
+              items={pickerItems}
               value={draft.permissions}
               unavailable={unavailable}
               onChange={(value) => update({ permissions: value })}

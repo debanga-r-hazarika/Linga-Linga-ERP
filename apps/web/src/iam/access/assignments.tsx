@@ -1,11 +1,12 @@
 import { useIdentity } from "../../auth";
 import { useQueryClient } from "@tanstack/react-query";
-import { Plus, Search, ShieldCheck, UserRound } from "lucide-react";
+import { Clock, Plus, Search, ShieldCheck, UserRound } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router";
 import type { IdentityCategory, ResourceScope } from "@great/shared";
 import { Button, Dialog, Feedback, Field } from "../../components/ui";
 import { categoryLabels, useDirectory, userError, userHref } from "../api";
+import { AccessStatusPill } from "../components";
 import {
   accessRequest,
   type AccountAccess,
@@ -563,7 +564,8 @@ export default function AssignmentsPage() {
         description="Assign profiles, manage responsibilities and review when access takes effect."
         actions={
           <Link className="button button-secondary" to={temporaryRoot}>
-            My Temporary Access
+            <Clock size={14.5} strokeWidth={1.65} aria-hidden="true" />
+            <span>My Temporary Access</span>
           </Link>
         }
       />
@@ -625,7 +627,11 @@ export default function AssignmentsPage() {
                     />
                   </div>
                 </div>
-                {account.superuser && <p>Protected Superuser</p>}
+                {account.superuser && (
+                  <Feedback tone="warning" className="mb-0">
+                    Protected Superuser
+                  </Feedback>
+                )}
                 <div className="access-section-header">
                   <h2>Assigned Access Profiles</h2>
                   {identity?.userAccess && (
@@ -646,9 +652,12 @@ export default function AssignmentsPage() {
                     .map((entry) => (
                       <li key={entry.id}>
                         <div>
-                          <strong>{entry.name}</strong>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <strong>{entry.name}</strong>
+                            <AccessStatusPill status={entry.status} />
+                          </div>
                           <span>
-                            {scopeLabel(entry.scope)} · {entry.status}
+                            {scopeLabel(entry.scope)}
                             {entry.ultra ? " · Ultra-privileged" : ""}
                           </span>
                           <span>
@@ -696,9 +705,12 @@ export default function AssignmentsPage() {
                     .map((entry) => (
                       <li key={entry.id}>
                         <div>
-                          <strong>{entry.name}</strong>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <strong>{entry.name}</strong>
+                            <AccessStatusPill status={entry.status} />
+                          </div>
                           <span>
-                            {scopeLabel(entry.scope)} · {entry.status}
+                            {scopeLabel(entry.scope)}
                             {entry.expiresAt
                               ? " · Until " + dateLabel(entry.expiresAt)
                               : ""}
@@ -730,7 +742,8 @@ export default function AssignmentsPage() {
                   <h2>Responsibilities & Assistants</h2>
                   {account.canAssist && (
                     <Button onClick={() => setAction({ mode: "role" })}>
-                      Add Responsibility
+                      <Plus size={14.5} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Add Responsibility</span>
                     </Button>
                   )}
                 </div>
@@ -884,9 +897,10 @@ export default function AssignmentsPage() {
         </AccessLoad>
       )}
       {!id && (
-        <p className="iam-muted">
-          Choose a user to review their current access.
-        </p>
+        <div className="iam-panel iam-empty">
+          <UserRound size={24} strokeWidth={1.65} aria-hidden="true" />
+          <p>Choose a user to review their current access.</p>
+        </div>
       )}
     </div>
   );

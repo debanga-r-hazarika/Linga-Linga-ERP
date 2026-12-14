@@ -5,6 +5,7 @@ import {
   GitFork,
   History,
   IdCard,
+  Pencil,
   Plus,
   ShieldCheck,
 } from "lucide-react";
@@ -39,6 +40,7 @@ import {
   usersRequest,
 } from "./api";
 import {
+  AccessStatusPill,
   StatusBadge,
   passwordFields,
   TemporaryPasswordFields,
@@ -332,7 +334,8 @@ export default function UserDetailsPage() {
                 )}
                 {detail.actions.includes("edit") && (
                   <Button variant="primary" onClick={() => setAction("edit")}>
-                    Edit User
+                    <Pencil size={14} strokeWidth={1.65} aria-hidden="true" />
+                    <span>Edit User</span>
                   </Button>
                 )}
                 {detail.actions.some((item) => item !== "edit") && (
@@ -575,12 +578,16 @@ export default function UserDetailsPage() {
                                       permissions={entry.permissions}
                                     />
                                   </span>
-                                  <small>
-                                    {scopeLabel(entry.scope)} · {entry.status}
-                                    {entry.expiresAt
-                                      ? " · Until " + dateLabel(entry.expiresAt)
-                                      : ""}
-                                  </small>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <AccessStatusPill status={entry.status} />
+                                    <small>
+                                      {scopeLabel(entry.scope)}
+                                      {entry.expiresAt
+                                        ? " · Until " +
+                                          dateLabel(entry.expiresAt)
+                                        : ""}
+                                    </small>
+                                  </div>
                                 </div>
                               ))}
                             </div>
@@ -627,7 +634,7 @@ export default function UserDetailsPage() {
                           className="iam-identifier"
                           dateTime={entry.occurredAt}
                         >
-                          {new Date(entry.occurredAt).toLocaleString()}
+                          {dateLabel(entry.occurredAt)}
                         </time>
                       </li>
                     ))}

@@ -113,7 +113,7 @@
 }
 
 .access-permission small,
-.access-rows li span,
+.access-rows li > div > span:not(.iam-status),
 .access-table small {
   display: block;
   color: var(--muted-foreground);
@@ -178,6 +178,38 @@
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+
+.access-table tbody tr {
+  transition: background-color var(--duration-state) var(--ease-state);
+}
+
+.access-table tbody tr:hover,
+.access-table tbody tr:focus-within {
+  background: var(--surface-container-low);
+}
+
+.access-mobile-card {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--border);
+}
+
+.access-mobile-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.access-mobile-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
 }
 
 .access-table tbody th {

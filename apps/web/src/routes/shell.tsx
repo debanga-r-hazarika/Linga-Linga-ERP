@@ -32,6 +32,7 @@ import {
 } from "../components/ui";
 import { categoryLabels, institution } from "../institution";
 import { cn } from "../lib/utils";
+import { preloadRoute } from "../route-loaders";
 
 const destinations = [
   { to: "/workspace", label: "My Workspace", Icon: LayoutGrid },
@@ -124,6 +125,8 @@ function Navigation({
             to={to}
             title={label}
             aria-label={label}
+            onMouseEnter={() => preloadRoute(to)}
+            onFocus={() => preloadRoute(to)}
             className={({ isActive }) =>
               cn(
                 "w-10 h-10 rounded-DEFAULT flex items-center justify-center transition-colors duration-120 ease-out no-underline",
@@ -177,6 +180,8 @@ function Navigation({
             key={to}
             to={to}
             onClick={close}
+            onMouseEnter={() => preloadRoute(to)}
+            onFocus={() => preloadRoute(to)}
             className={({ isActive }) =>
               cn(
                 "relative flex items-center gap-2.5 px-2.5 rounded-DEFAULT transition-colors duration-120 ease-out no-underline",
@@ -264,6 +269,8 @@ function Navigation({
                   key={to}
                   to={to}
                   onClick={close}
+                  onMouseEnter={() => preloadRoute(to)}
+                  onFocus={() => preloadRoute(to)}
                   className={({ isActive }) =>
                     cn(
                       "flex items-center gap-2 px-2 rounded-DEFAULT transition-colors duration-120 ease-out no-underline",
@@ -425,16 +432,16 @@ export default function Shell({ children }: { children: ReactNode }) {
     const mobileQuery = matchMedia("(max-width: 1023px)");
     function onScroll() {
       if (!mobileQuery.matches || drawer || menu) {
-        setHeaderHidden(false);
+        setHeaderHidden((prev) => (prev ? false : prev));
         lastScrollY.current = window.scrollY;
         return;
       }
       const current = window.scrollY;
       const delta = current - lastScrollY.current;
       if (current <= 24 || delta < -6) {
-        setHeaderHidden(false);
+        setHeaderHidden((prev) => (prev ? false : prev));
       } else if (delta > 10 && current > 56) {
-        setHeaderHidden(true);
+        setHeaderHidden((prev) => (prev ? prev : true));
       }
       lastScrollY.current = current;
     }
@@ -562,6 +569,8 @@ export default function Shell({ children }: { children: ReactNode }) {
                 key={to}
                 to={to}
                 onClick={() => setIamFlyout(false)}
+                onMouseEnter={() => preloadRoute(to)}
+                onFocus={() => preloadRoute(to)}
                 className={({ isActive }) =>
                   cn(
                     "flex items-center gap-2 px-2 py-1.5 min-h-[32px] rounded-DEFAULT text-[12.5px] leading-[17px] transition-colors duration-120 ease-out no-underline",
@@ -677,8 +686,7 @@ export default function Shell({ children }: { children: ReactNode }) {
                 "Account options for " +
                 person.displayName +
                 " " +
-                categoryLabels[person.category] +
-                " Scope"
+                categoryLabels[person.category]
               }
               aria-expanded={menu}
               aria-controls={menu ? "account-actions" : undefined}
@@ -690,7 +698,7 @@ export default function Shell({ children }: { children: ReactNode }) {
                   {person.displayName}
                 </span>{" "}
                 <span className="text-[10.5px] leading-tight font-medium text-muted-foreground">
-                  {categoryLabels[person.category]} Scope
+                  {categoryLabels[person.category]}
                 </span>
               </span>
               <ChevronDown

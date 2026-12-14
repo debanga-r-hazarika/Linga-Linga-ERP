@@ -34,7 +34,8 @@ export function IamHeading({
       <div>
         {back ? (
           <Link className="iam-back" to={back.to}>
-            <ArrowLeft size={15} aria-hidden="true" /> {back.label}
+            <ArrowLeft size={15} strokeWidth={1.75} aria-hidden="true" />{" "}
+            {back.label}
           </Link>
         ) : (
           <p className="iam-module">Fusion IAM</p>
