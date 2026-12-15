@@ -19,6 +19,7 @@ export const bulkLabels: Record<BulkOperation, string> = {
   revoke: "Remove Access",
   reset: "Reset Passwords",
   suspend: "Suspend Users",
+  reactivate: "Reactivate Users",
   deactivate: "Deactivate Users",
 };
 export const consequences: Record<BulkOperation, string> = {
@@ -33,6 +34,7 @@ export const consequences: Record<BulkOperation, string> = {
     "Replace passwords, end existing sessions and require users to change their temporary passwords.",
   suspend:
     "Block sign-in and end existing sessions. Access assignments are retained.",
+  reactivate: "Restore sign-in for eligible suspended or deactivated accounts.",
   deactivate:
     "Block sign-in, end existing sessions and revoke current and scheduled access assignments.",
 };
@@ -42,6 +44,7 @@ export const batchLabels: Record<BulkStatus, string> = {
   completed: "Completed",
   completed_with_errors: "Completed with errors",
   interrupted: "Interrupted",
+  canceled: "Canceled",
 };
 
 export function useBulkCapabilities(enabled = true) {

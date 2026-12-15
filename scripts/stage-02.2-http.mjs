@@ -26,12 +26,16 @@ const signIn = (username, password) =>
   });
 const cookie = (response) =>
   response.cookies.map(({ name, value }) => name + "=" + value).join("; ");
+const organizations = new Map();
 const newUser = (label, category = "student") => {
   const value = randomUUID();
   return {
     fullName: label,
     category,
-    institutionalReference: "VERIFY-" + value,
+    ...(organizations.has(category)
+      ? { organizationId: organizations.get(category) }
+      : {}),
+    ...(category === "student" ? { originalYear: 2026 } : {}),
     username: "verify-" + value.slice(0, 20),
     password: randomUUID(),
     confirmPassword: "",
@@ -77,6 +81,16 @@ async function sample(metrics, name, count, operation, next) {
 }
 
 try {
+  const { rows: units } = await query(
+    `
+    insert into iam_organizational_unit(name,code,short_name,unit_type,applicable_categories,created_by,updated_by)
+    values ('Staff office','HTTP-STAFF','Staff','administrative_department',array['staff']::identity_category[],$1,$1),
+           ('Student programme','HTTP-STUDENT','Student','programme',array['student']::identity_category[],$1,$1)
+    returning id, applicable_categories[1] as category
+  `,
+    [ids.get("admin")],
+  );
+  for (const unit of units) organizations.set(unit.category, unit.id);
   await app.init();
   const actors = new Map();
   step = "fixture actor sign-in";
@@ -180,10 +194,10 @@ try {
   assert.equal(conflict.json().field, "username");
   const duplicateReference = await create(manager, {
     ...ready(newUser("Duplicate reference", "staff")),
-    institutionalReference: staffInput.institutionalReference,
+    institutionalReference: "EXPLICIT-BYPASS",
   });
-  status(duplicateReference, 409);
-  assert.equal(duplicateReference.json().field, "institutionalReference");
+  status(duplicateReference, 400);
+  assert.match(duplicateReference.json().message, /allocated automatically/);
   assert.equal(
     (await query("select count(*)::int as n from iam_person")).rows[0].n,
     before,

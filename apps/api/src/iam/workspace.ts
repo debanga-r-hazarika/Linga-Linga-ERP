@@ -1,4 +1,8 @@
-import { ForbiddenException, NotFoundException } from "@nestjs/common";
+import {
+  ForbiddenException,
+  NotFoundException,
+  BadRequestException,
+} from "@nestjs/common";
 import { sql, type SQL } from "drizzle-orm";
 import {
   accessAssignment,
@@ -9,6 +13,8 @@ import {
   iamBatchRow,
   iamHistory,
   identity,
+  identityAffiliation,
+  organizationalUnit,
   profileEntitlement,
   protectedAuthority,
   responsibility,
@@ -16,11 +22,21 @@ import {
   type createDatabase,
 } from "@great/database";
 import type {
+  AccessComparison,
+  AccessComparisonEntry,
+  AccessGraph,
+  AccessGraphEdge,
+  AccessGraphNode,
   AccessInspection,
   AccessRecipient,
+  AccessSimulationInput,
+  AccessSimulationResult,
   AccessSource,
   AccessSourceType,
+  AccessTimelineItem,
   AccountStatus,
+  AuditSummary,
+  EffectiveAccessMatrixRow,
   IamActivity,
   IamActivityDetail,
   IamOverview,
@@ -39,12 +55,14 @@ import {
   maxAssignments,
   parseScope,
   profileJson,
+  scopeResolver,
   type EffectiveAccess,
 } from "./access.js";
 import type { AuthorizationService } from "./authority.js";
 import { categories } from "./catalogue.js";
 import { scopeParts } from "./profile-impact.js";
 import { bulkOperations } from "./bulk-input.js";
+import { writeWorkbookReport } from "./bulk-workbook.js";
 
 type DB = ReturnType<typeof createDatabase>["db"];
 type PageFilter = {
@@ -834,7 +852,22 @@ export class IamWorkspaceService {
     if (iamWorkspaceCapabilities(actor).userAccess) actions.push("inspect");
     if (actor.has("iam.history.view")) actions.push("history");
 
-    const [accounts, access, attention, recent] = await Promise.all([
+    const orgCategories = actor
+      .iamCategories("iam.organization.view")
+      .filter((cat) => actor.iamCategories("iam.overview.view").includes(cat));
+    const profileCategories = actor
+      .iamCategories("iam.profile.view")
+      .filter((cat) => actor.iamCategories("iam.overview.view").includes(cat));
+    const [
+      accounts,
+      access,
+      attention,
+      recent,
+      organizations,
+      topProfiles,
+      bulkSummary,
+      activityTrend,
+    ] = await Promise.all([
       this.db.execute<IamOverview["accounts"][number]>(sql`
         select category, count(*) filter (where state='active')::int as active,
           count(*) filter (where state='suspended')::int as suspended,
@@ -847,13 +880,15 @@ export class IamWorkspaceService {
         ? this.db.execute<NonNullable<IamOverview["attention"]>>(sql`
         with visible_batches as (
           select b.id, b.status, b.lease_until from ${iamBatch} b
-          where b.actor_id = ${actor.accountId} and b.settings->>'category' in (
-            select unnest(ARRAY[${sql.join(
-              actor
-                .iamCategories("iam.overview.view")
-                .map((value) => sql`${value}`),
-              sql`, `,
-            )}]::text[])
+          where b.actor_id = ${actor.accountId} and (
+            b.settings->>'category' is null or b.settings->>'category' in (
+              select unnest(ARRAY[${sql.join(
+                actor
+                  .iamCategories("iam.overview.view")
+                  .map((value) => sql`${value}`),
+                sql`, `,
+              )}]::text[])
+            )
           )
         )
         select (select count(*)::int from visible_batches where status='interrupted' or
@@ -862,15 +897,891 @@ export class IamWorkspaceService {
       `)
         : undefined,
       actor.has("iam.history.view")
-        ? this.events(actor, { pageSize: 6 }, undefined, true)
+        ? this.events(actor, { pageSize: 8 }, undefined, true)
+        : undefined,
+      orgCategories.length
+        ? this.db.execute<
+            NonNullable<IamOverview["organizations"]>[number]
+          >(sql`
+            select u.id as "unitId", u.name, u.code, u.unit_type as "unitType",
+              count(distinct i.user_id)::int as count
+            from ${organizationalUnit} u
+            join ${identity} i on (
+              i.original_organization_id = u.id
+              or exists (
+                select 1 from ${identityAffiliation} aff
+                where aff.account_id = i.user_id and aff.unit_id = u.id and aff.ended_at is null
+              )
+            )
+            where u.archived_at is null
+              and u.applicable_categories <@ ARRAY[${sql.join(
+                orgCategories.map((c) => sql`${c}`),
+                sql`, `,
+              )}]::identity_category[]
+              and ${scoped}
+            group by u.id, u.name, u.code, u.unit_type
+            order by count desc, lower(u.name)
+            limit 8
+          `)
+        : undefined,
+      profileCategories.length
+        ? this.db.execute<NonNullable<IamOverview["topProfiles"]>[number]>(sql`
+            select p.id, p.name, p.kind, p.policy,
+              count(distinct a.account_id)::int as "assignedCount"
+            from ${accessProfile} p
+            left join ${accessAssignment} a on a.profile_id = p.id
+              and a.revoked_at is null
+              and (a.expires_at is null or a.expires_at > statement_timestamp())
+            left join ${identity} i on i.user_id = a.account_id and ${scoped}
+            where p.retired_at is null
+              and (${actor.superuser} or not (${protectedProfile(profileAlias)}))
+              and p.eligible_categories && ARRAY[${sql.join(
+                profileCategories.map((c) => sql`${c}`),
+                sql`, `,
+              )}]::identity_category[]
+            group by p.id, p.name, p.kind, p.policy
+            order by "assignedCount" desc, lower(p.name)
+            limit 8
+          `)
+        : undefined,
+      bulk
+        ? this.db.execute<{
+            id: string;
+            operation: string;
+            status: string;
+            total: number;
+            succeeded: number;
+            failed: number;
+            createdAt: Date;
+            completedAt: Date | null;
+          }>(sql`
+            select b.id, b.operation,
+              case when b.status = 'processing' and b.lease_until <= statement_timestamp()
+                then 'interrupted' else b.status end as status,
+              (select count(*)::int from ${iamBatchRow} r where r.batch_id = b.id) as total,
+              (select count(*)::int from ${iamBatchRow} r where r.batch_id = b.id and r.status = 'succeeded') as succeeded,
+              (select count(*)::int from ${iamBatchRow} r where r.batch_id = b.id and r.status = 'failed') as failed,
+              b.created_at as "createdAt", b.completed_at as "completedAt"
+            from ${iamBatch} b
+            where ${actor.has("iam.bulk.monitor") ? sql`true` : sql`b.actor_id = ${actor.accountId}`}
+              and (b.settings->>'category' is null or b.settings->>'category' in (
+                select unnest(ARRAY[${sql.join(
+                  actor
+                    .iamCategories("iam.overview.view")
+                    .map((value) => sql`${value}`),
+                  sql`, `,
+                )}]::text[])
+              ))
+            order by b.created_at desc limit 100
+          `)
+        : undefined,
+      actor.has("iam.history.view")
+        ? this.db.execute<{
+            date: string;
+            succeeded: number;
+            failed: number;
+          }>(sql`
+            select to_char(date_trunc('day', h.occurred_at), 'YYYY-MM-DD') as date,
+              count(*) filter (where h.outcome = 'succeeded')::int as succeeded,
+              count(*) filter (where h.outcome <> 'succeeded')::int as failed
+            from ${iamHistory} h
+            left join ${identity} target on target.user_id = h.target_account_id
+            where h.occurred_at >= statement_timestamp() - interval '14 days'
+              and (target.user_id is null or ${this.visible(actor, "iam.history.view", sql`target`)})
+            group by 1 order by 1 asc
+          `)
         : undefined,
     ]);
+    const bulkRows = bulkSummary?.rows ?? [];
+    const countStatus = (s: string) =>
+      bulkRows.filter((b) => b.status === s).length;
     return {
       accounts: accounts.rows,
       access,
       attention: attention?.rows[0],
       recent: recent?.items.map(activityRow) ?? [],
       actions,
+      ...(organizations ? { organizations: organizations.rows } : {}),
+      ...(topProfiles ? { topProfiles: topProfiles.rows } : {}),
+      ...(bulk
+        ? {
+            bulk: {
+              ready: countStatus("ready"),
+              processing: countStatus("processing"),
+              completed: countStatus("completed"),
+              completedWithErrors: countStatus("completed_with_errors"),
+              interrupted: countStatus("interrupted"),
+              canceled: countStatus("canceled"),
+              recent: bulkRows.slice(0, 6).map((row) => ({
+                id: row.id,
+                operation: row.operation,
+                status: row.status,
+                total: row.total,
+                succeeded: row.succeeded,
+                failed: row.failed,
+                createdAt: new Date(row.createdAt).toISOString(),
+                ...(row.completedAt
+                  ? { completedAt: new Date(row.completedAt).toISOString() }
+                  : {}),
+              })),
+            },
+          }
+        : {}),
+      ...(activityTrend ? { activityTrend: activityTrend.rows } : {}),
     };
+  }
+
+  private scopeLabel(scope?: ResourceScope) {
+    if (!scope) return "Unscoped";
+    if (scope.type === "self") return "Self only";
+    if (scope.type === "institution")
+      return scope.targetCategories?.length
+        ? "Institution (" + scope.targetCategories.join(", ") + ")"
+        : "Entire institution";
+    return scope.scopeType + " · " + scope.resourceId;
+  }
+
+  async accessGraph(
+    request: FastifyRequest,
+    id: string,
+    filter: {
+      module?: string;
+      sourceId?: string;
+      includeInactive?: boolean;
+    } = {},
+  ): Promise<AccessGraph> {
+    const inspected = await this.inspection(request, id);
+    const nodes: AccessGraphNode[] = [];
+    const edges: AccessGraphEdge[] = [];
+    const addedNodes = new Set<string>();
+    const addNode = (node: AccessGraphNode) => {
+      if (addedNodes.has(node.id)) return;
+      addedNodes.add(node.id);
+      nodes.push(node);
+    };
+    const rootId = "identity:" + inspected.account.accountId;
+    addNode({
+      id: rootId,
+      kind: "identity",
+      label: inspected.account.fullName,
+      subtitle: `${inspected.account.institutionalReference} · ${inspected.account.category}`,
+      status: inspected.account.status,
+      meta: { superuser: inspected.superuser },
+    });
+    const modules = new Set<string>();
+    const activeSources = inspected.sources.filter((src) => {
+      if (filter.sourceId && src.id !== filter.sourceId) return false;
+      if (!filter.includeInactive && src.status !== "Effective") return false;
+      return true;
+    });
+    let truncated = false;
+    for (const src of activeSources) {
+      if (nodes.length >= 160) {
+        truncated = true;
+        break;
+      }
+      const sourceNodeId = "source:" + src.id;
+      addNode({
+        id: sourceNodeId,
+        kind: "source",
+        label: src.profile,
+        subtitle: `${src.type} · ${src.status}`,
+        status: src.status,
+        sourceType: src.type,
+      });
+      edges.push({
+        id: rootId + "->" + sourceNodeId,
+        from: rootId,
+        to: sourceNodeId,
+        label: src.type,
+        active: src.status === "Effective",
+      });
+      const scopeText = this.scopeLabel(src.scope);
+      const scopeNodeId = "scope:" + scopeText;
+      addNode({
+        id: scopeNodeId,
+        kind: "scope",
+        label: scopeText,
+        subtitle: src.scope?.type ?? "self",
+      });
+      if (src.relationship) {
+        const respNodeId = "resp:" + src.relationship;
+        addNode({
+          id: respNodeId,
+          kind: "responsibility",
+          label: src.relationship,
+          subtitle: "Institutional responsibility",
+        });
+        edges.push({
+          id: sourceNodeId + "->" + respNodeId,
+          from: sourceNodeId,
+          to: respNodeId,
+          active: src.status === "Effective",
+        });
+      }
+      for (const perm of src.permissions) {
+        modules.add(perm.module);
+        if (filter.module && perm.module !== filter.module) continue;
+        if (nodes.length >= 160) {
+          truncated = true;
+          break;
+        }
+        const modNodeId = "module:" + perm.module;
+        addNode({
+          id: modNodeId,
+          kind: "module",
+          label: perm.module,
+          subtitle: "ERP module",
+        });
+        edges.push({
+          id: sourceNodeId + "->" + modNodeId,
+          from: sourceNodeId,
+          to: modNodeId,
+          active: src.status === "Effective",
+        });
+        const entNodeId = "ent:" + perm.id;
+        const effectiveForPerm = src.effectivePermissionIds.includes(perm.id);
+        addNode({
+          id: entNodeId,
+          kind: "entitlement",
+          label: perm.label,
+          subtitle: perm.id,
+          status: effectiveForPerm ? "Effective" : src.status,
+        });
+        edges.push({
+          id: modNodeId + "->" + entNodeId,
+          from: modNodeId,
+          to: entNodeId,
+          active: effectiveForPerm,
+        });
+        edges.push({
+          id: entNodeId + "->" + scopeNodeId,
+          from: entNodeId,
+          to: scopeNodeId,
+          active: effectiveForPerm,
+        });
+      }
+    }
+    return {
+      account: inspected.account,
+      superuser: inspected.superuser,
+      nodes,
+      edges: edges.filter(
+        (e, i, arr) =>
+          arr.findIndex(
+            (other) => other.from === e.from && other.to === e.to,
+          ) === i,
+      ),
+      truncated,
+      modules: [...modules].sort(),
+    };
+  }
+
+  async accessMatrix(
+    request: FastifyRequest,
+    id: string,
+  ): Promise<{
+    account: InspectableAccount;
+    superuser: boolean;
+    rows: EffectiveAccessMatrixRow[];
+  }> {
+    const inspected = await this.inspection(request, id);
+    const byEntitlement = new Map<string, EffectiveAccessMatrixRow>();
+    for (const src of inspected.sources) {
+      if (src.status !== "Effective" || !src.scope) continue;
+      const scopeKey = JSON.stringify(src.scope);
+      const scopeLabel = this.scopeLabel(src.scope);
+      for (const perm of src.permissions) {
+        if (!src.effectivePermissionIds.includes(perm.id)) continue;
+        const existing = byEntitlement.get(perm.id) ?? {
+          entitlementId: perm.id,
+          label: perm.label,
+          module: perm.module,
+          scopes: [],
+        };
+        let scopeEntry = existing.scopes.find((s) => s.scopeKey === scopeKey);
+        if (!scopeEntry) {
+          scopeEntry = {
+            scopeKey,
+            scopeLabel,
+            scope: src.scope,
+            sources: [],
+          };
+          existing.scopes.push(scopeEntry);
+        }
+        scopeEntry.sources.push({
+          id: src.id,
+          type: src.type,
+          profile: src.profile,
+        });
+        byEntitlement.set(perm.id, existing);
+      }
+    }
+    return {
+      account: inspected.account,
+      superuser: inspected.superuser,
+      rows: [...byEntitlement.values()].sort(
+        (a, b) =>
+          a.module.localeCompare(b.module) || a.label.localeCompare(b.label),
+      ),
+    };
+  }
+
+  async exportAccessMatrix(request: FastifyRequest, id: string) {
+    const { account, superuser, rows } = await this.accessMatrix(request, id);
+    return writeWorkbookReport([
+      {
+        name: "Effective Access Matrix",
+        headings: [
+          "Account ID",
+          "Full Name",
+          "University ID",
+          "Category",
+          "Module",
+          "Permission",
+          "Permission ID",
+          "Resource Scope",
+          "Sources",
+        ],
+        rows: rows.flatMap((row) =>
+          row.scopes.map((sc) => [
+            account.accountId,
+            account.fullName,
+            account.institutionalReference,
+            account.category,
+            row.module,
+            row.label,
+            row.entitlementId,
+            sc.scopeLabel,
+            sc.sources.map((s) => `${s.profile} (${s.type})`).join(", "),
+          ]),
+        ),
+      },
+      {
+        name: "Metadata",
+        headings: ["Key", "Value"],
+        rows: [
+          ["Account", account.fullName],
+          ["Username", account.username],
+          ["University ID", account.institutionalReference],
+          ["Protected Superuser", superuser ? "Yes" : "No"],
+          ["Exported at", new Date().toISOString()],
+        ],
+      },
+    ]);
+  }
+
+  async accessTimeline(
+    request: FastifyRequest,
+    id: string,
+  ): Promise<{ items: AccessTimelineItem[] }> {
+    const actor = await this.auth.authorize(request, "iam.user-access.view");
+    const {
+      rows: [target],
+    } = await this.db.execute<InspectableAccount>(sql`
+      select ${accountFields} from ${identity} i join ${user} u on u.id = i.user_id
+      where i.user_id = ${id} and ${this.inspectionScope(actor)}
+    `);
+    if (!target) throw new NotFoundException("User not found.");
+    const [assignments, roles, historyRows] = await Promise.all([
+      this.db.execute<{
+        id: string;
+        profileName: string;
+        startsAt: Date;
+        expiresAt: Date | null;
+        revokedAt: Date | null;
+        grantedBy: string | null;
+      }>(sql`
+        select a.id, p.name as "profileName", a.starts_at as "startsAt", a.expires_at as "expiresAt",
+          a.revoked_at as "revokedAt", g.display_name as "grantedBy"
+        from ${accessAssignment} a
+        join ${accessProfile} p on p.id = a.profile_id
+        left join ${identity} g on g.user_id = a.granted_by and ${this.inspectionScope(actor, sql`g`)}
+        where a.account_id = ${id}
+          and (${actor.superuser} or not (${protectedProfile(profileAlias)}))
+        order by a.starts_at desc limit 50
+      `),
+      this.db.execute<{
+        id: string;
+        name: string;
+        endedAt: Date | null;
+      }>(sql`
+        select id, name, ended_at as "endedAt"
+        from ${responsibility} where account_id = ${id}
+        limit 30
+      `),
+      actor.has("iam.history.view")
+        ? this.events(actor, { target: id, pageSize: 30 })
+        : undefined,
+    ]);
+    const timeline: AccessTimelineItem[] = [];
+    for (const a of assignments.rows) {
+      timeline.push({
+        id: "grant:" + a.id,
+        time: new Date(a.startsAt).toISOString(),
+        kind: "assignment",
+        title: "Assignment active window started",
+        profile: a.profileName,
+        actor: a.grantedBy ?? undefined,
+        outcome: "succeeded",
+      });
+      if (a.revokedAt) {
+        timeline.push({
+          id: "revoke:" + a.id,
+          time: new Date(a.revokedAt).toISOString(),
+          kind: "revocation",
+          title: "Assignment revoked",
+          profile: a.profileName,
+          outcome: "succeeded",
+        });
+      } else if (a.expiresAt && new Date(a.expiresAt).getTime() <= Date.now()) {
+        timeline.push({
+          id: "expire:" + a.id,
+          time: new Date(a.expiresAt).toISOString(),
+          kind: "expiration",
+          title: "Assignment expired",
+          profile: a.profileName,
+          outcome: "succeeded",
+        });
+      }
+    }
+    for (const r of roles.rows) {
+      if (r.endedAt) {
+        timeline.push({
+          id: "role-end:" + r.id,
+          time: new Date(r.endedAt).toISOString(),
+          kind: "responsibility",
+          title: "Responsibility ended: " + r.name,
+          outcome: "succeeded",
+        });
+      }
+    }
+    for (const ev of historyRows?.items ?? []) {
+      const mapped = activityRow(ev);
+      timeline.push({
+        id: "history:" + mapped.id,
+        time: new Date(mapped.time).toISOString(),
+        kind: "history",
+        title: mapped.description ?? mapped.operation,
+        profile: mapped.profile ?? undefined,
+        actor: mapped.actor ?? undefined,
+        outcome: mapped.outcome,
+      });
+    }
+    return {
+      items: timeline
+        .sort((a, b) => new Date(b.time).getTime() - new Date(a.time).getTime())
+        .slice(0, 80),
+    };
+  }
+
+  async compareAccounts(
+    request: FastifyRequest,
+    leftId: string,
+    rightId: string,
+  ): Promise<AccessComparison> {
+    if (!leftId || !rightId || leftId === rightId)
+      throw new BadRequestException("Select two distinct authorized accounts.");
+    const [left, right] = await Promise.all([
+      this.inspection(request, leftId),
+      this.inspection(request, rightId),
+    ]);
+    const collect = (inspected: AccessInspection) => {
+      const map = new Map<
+        string,
+        {
+          label: string;
+          module: string;
+          scopes: Set<string>;
+          sources: Set<string>;
+        }
+      >();
+      for (const src of inspected.sources) {
+        if (src.status !== "Effective") continue;
+        const sc = this.scopeLabel(src.scope);
+        for (const p of src.permissions) {
+          if (!src.effectivePermissionIds.includes(p.id)) continue;
+          const entry = map.get(p.id) ?? {
+            label: p.label,
+            module: p.module,
+            scopes: new Set<string>(),
+            sources: new Set<string>(),
+          };
+          entry.scopes.add(sc);
+          entry.sources.add(`${src.profile} (${src.type})`);
+          map.set(p.id, entry);
+        }
+      }
+      return map;
+    };
+    const lMap = collect(left);
+    const rMap = collect(right);
+    const allIds = new Set([...lMap.keys(), ...rMap.keys()]);
+    const entries: AccessComparisonEntry[] = [];
+    const summary = { shared: 0, leftOnly: 0, rightOnly: 0, scopeDiff: 0 };
+    for (const entitlementId of allIds) {
+      const l = lMap.get(entitlementId);
+      const r = rMap.get(entitlementId);
+      const leftScopes = l ? [...l.scopes].sort() : [];
+      const rightScopes = r ? [...r.scopes].sort() : [];
+      let status: AccessComparisonEntry["status"];
+      if (l && !r) {
+        status = "left_only";
+        summary.leftOnly++;
+      } else if (!l && r) {
+        status = "right_only";
+        summary.rightOnly++;
+      } else if (JSON.stringify(leftScopes) !== JSON.stringify(rightScopes)) {
+        status = "scope_diff";
+        summary.scopeDiff++;
+      } else {
+        status = "shared";
+        summary.shared++;
+      }
+      entries.push({
+        entitlementId,
+        label: (l ?? r)!.label,
+        module: (l ?? r)!.module,
+        leftScopes,
+        rightScopes,
+        leftSources: l ? [...l.sources].sort() : [],
+        rightSources: r ? [...r.sources].sort() : [],
+        status,
+      });
+    }
+    entries.sort(
+      (a, b) =>
+        a.module.localeCompare(b.module) || a.label.localeCompare(b.label),
+    );
+    return {
+      left: { ...left.account, superuser: left.superuser },
+      right: { ...right.account, superuser: right.superuser },
+      summary,
+      entries,
+    };
+  }
+
+  async simulateAccess(
+    request: FastifyRequest,
+    input: AccessSimulationInput,
+  ): Promise<AccessSimulationResult> {
+    const actor = await this.auth.authorize(request, "iam.user-access.view");
+    if (!iamWorkspaceCapabilities(actor).userAccess)
+      throw new ForbiddenException("Access denied");
+    return this.db.transaction(
+      async (tx) => {
+        const {
+          rows: [account],
+        } = await tx.execute<InspectableAccount>(sql`
+          select ${accountFields} from ${identity} i join ${user} u on u.id = i.user_id
+          where i.user_id = ${input.userId} and ${this.inspectionScope(actor)}
+        `);
+        if (!account) throw new NotFoundException("User not found.");
+        const before = await inspectAccountAccess(
+          tx,
+          input.userId,
+          this.auth.isDevelopment,
+          this.auth.config,
+        );
+        const currentGrants = [...(before?.grants ?? [])];
+        let simulated = [...currentGrants];
+        if (input.mode === "revoke" || input.mode === "replace") {
+          if (!input.assignmentId)
+            throw new BadRequestException(
+              "Select an assignment to simulate removal.",
+            );
+          const { rows: children } = await tx.execute<{ id: string }>(sql`
+            select id::text as id from ${accessAssignment}
+            where account_id = ${input.userId} and source_assignment_id = ${input.assignmentId}::uuid
+          `);
+          const removedIds = new Set([
+            input.assignmentId,
+            ...children.map((c) => c.id),
+          ]);
+          simulated = simulated.filter(
+            (g) => !g.assignmentId || !removedIds.has(g.assignmentId),
+          );
+        }
+        if (input.mode === "grant" || input.mode === "replace") {
+          if (!input.profileId || !input.scope)
+            throw new BadRequestException(
+              "Choose a profile and scope for grant simulation.",
+            );
+          const {
+            rows: [loaded],
+          } = await tx.execute<{ profile: ProfileDefinition | null }>(
+            sql`select ${profileJson(sql`${input.profileId}`)} as profile`,
+          );
+          const profile = loaded?.profile;
+          if (!profile || (!actor.superuser && profile.policy === "protected"))
+            throw new NotFoundException("Access profile not found.");
+          const stored = {
+            scopeType:
+              input.scope.type === "resource"
+                ? input.scope.scopeType
+                : input.scope.type,
+            resourceId:
+              input.scope.type === "resource" ? input.scope.resourceId : null,
+            targetCategories:
+              input.scope.type === "institution" && input.scope.targetCategories
+                ? [...input.scope.targetCategories]
+                : null,
+          };
+          const validScope = directAssignmentScope(
+            profile,
+            account.category,
+            stored,
+            this.auth.config,
+          );
+          if (!validScope)
+            throw new BadRequestException(
+              "The selected profile cannot be granted with that scope for this category.",
+            );
+          if (validScope.type === "resource") {
+            const firstMod = this.auth.config.entitlements.get(
+              profile.entitlementIds[0] ?? "",
+            )?.module;
+            const resolver = firstMod
+              ? scopeResolver(this.auth.config, firstMod, validScope.scopeType)
+              : undefined;
+            if (!resolver)
+              throw new BadRequestException("Unsupported resource scope.");
+            const check = await tx.execute<{ ok: number }>(
+              sql`select 1 as ok where ${resolver.exists(validScope.resourceId)}`,
+            );
+            if (!check.rows.length)
+              throw new BadRequestException("Target resource does not exist.");
+          }
+          for (const entitlementId of profile.entitlementIds) {
+            simulated.push({
+              profileId: profile.id,
+              profileName: profile.name + " (Simulated)",
+              entitlementId,
+              assignmentId: "simulated-grant",
+              scope: validScope,
+              delegated: false,
+            });
+          }
+        }
+        const toKeys = (grants: typeof currentGrants) => {
+          const map = new Map<string, Set<string>>();
+          for (const g of grants) {
+            for (const sp of scopeParts(g.scope)) {
+              const key = JSON.stringify([g.entitlementId, sp]);
+              const via = map.get(key) ?? new Set<string>();
+              via.add(g.profileName);
+              map.set(key, via);
+            }
+          }
+          return map;
+        };
+        const beforeKeys = toKeys(currentGrants);
+        const afterKeys = toKeys(simulated);
+        const meta = (entitlementId: string) =>
+          this.auth.config.entitlements.get(entitlementId) ?? {
+            label: entitlementId,
+            module: "iam",
+          };
+        const prettyScope = (sp: string) => {
+          if (sp.startsWith("category:"))
+            return "Institution (" + sp.slice("category:".length) + ")";
+          if (sp === "institution") return "Institution";
+          if (sp === "self") return "Self";
+          if (sp.startsWith("[")) {
+            try {
+              const parsed = JSON.parse(sp) as string[];
+              return parsed.join(" · ");
+            } catch {
+              return sp;
+            }
+          }
+          return sp;
+        };
+        const gained: AccessSimulationResult["gained"] = [];
+        const lost: AccessSimulationResult["lost"] = [];
+        const retained: AccessSimulationResult["retained"] = [];
+        for (const [k] of afterKeys) {
+          if (!beforeKeys.has(k)) {
+            const [entitlementId, sp] = JSON.parse(k) as [string, string];
+            const entry = meta(entitlementId);
+            gained.push({
+              entitlementId,
+              label: entry.label,
+              module: entry.module,
+              scope: prettyScope(sp),
+            });
+          }
+        }
+        for (const [k, oldVia] of beforeKeys) {
+          const [entitlementId, sp] = JSON.parse(k) as [string, string];
+          const entry = meta(entitlementId);
+          const newVia = afterKeys.get(k);
+          if (!newVia && !(actor.superuser && before?.superuser)) {
+            lost.push({
+              entitlementId,
+              label: entry.label,
+              module: entry.module,
+              scope: prettyScope(sp),
+            });
+          } else {
+            const via = newVia ? [...newVia] : [...oldVia];
+            retained.push({
+              entitlementId,
+              label: entry.label,
+              module: entry.module,
+              scope: prettyScope(sp),
+              via,
+            });
+          }
+        }
+        return {
+          account,
+          superuser: actor.superuser && Boolean(before?.superuser),
+          gained,
+          lost,
+          retained: retained.slice(0, 120),
+          summary: {
+            gained: gained.length,
+            lost: lost.length,
+            retained: retained.length,
+          },
+        };
+      },
+      { isolationLevel: "repeatable read", accessMode: "read only" },
+    );
+  }
+
+  async activitySummary(
+    request: FastifyRequest,
+    filter: ActivityFilter,
+  ): Promise<AuditSummary> {
+    const actor = await this.auth.authorize(request, "iam.history.view");
+    const batch = sql`h.operation like 'iam.bulk.%'`;
+    const category = sql`coalesce(target.category::text, case when ${batch} then h.context::jsonb->>'category' end)`;
+    const whereClause = sql`
+      (${actor.superuser} or not exists (select 1 from ${protectedAuthority} anchor where anchor.account_id = target.user_id))
+      and (h.target_profile_id is null or p.id is not null)
+      and case when h.target_account_id is not null then target.user_id is not null
+        when ${batch} then (${actor.superuser} or (h.actor_id = ${actor.accountId} and
+          (${category} is null or ${category} in (select unnest(ARRAY[${sql.join(
+            actor
+              .iamCategories("iam.history.view")
+              .map((value) => sql`${value}`),
+            sql`, `,
+          )}]::text[])))))
+        when p.id is not null then ${actor.superuser} or p.eligible_categories <@ ARRAY[${sql.join(
+          actor.iamCategories("iam.history.view").map((value) => sql`${value}`),
+          sql`, `,
+        )}]::identity_category[]
+        else ${actor.superuser} or h.actor_id = ${actor.accountId} end
+      and ${filter.start ? sql`h.occurred_at >= ${filter.start}::date` : sql`true`}
+      and ${filter.end ? sql`h.occurred_at < ${filter.end}::date + interval '1 day'` : sql`true`}
+      and ${filter.category ? sql`${category} = ${filter.category}` : sql`true`}
+      and ${filter.operation ? sql`h.operation = ${filter.operation}` : sql`true`}
+      and ${filter.outcome ? sql`h.outcome = ${filter.outcome}` : sql`true`}
+    `;
+    const [totals, outcomes, operations, categoryRows, daily] =
+      await Promise.all([
+        this.db.execute<{ total: number }>(sql`
+        select count(*)::int as total from ${iamHistory} h
+        left join ${identity} target on target.user_id = h.target_account_id and ${this.visible(actor, "iam.history.view", sql`target`)}
+        left join ${accessProfile} p on p.id = h.target_profile_id and ${this.profileScope(actor)}
+        where ${whereClause}
+      `),
+        this.db.execute<{ outcome: string; count: number }>(sql`
+        select h.outcome, count(*)::int as count from ${iamHistory} h
+        left join ${identity} target on target.user_id = h.target_account_id and ${this.visible(actor, "iam.history.view", sql`target`)}
+        left join ${accessProfile} p on p.id = h.target_profile_id and ${this.profileScope(actor)}
+        where ${whereClause}
+        group by h.outcome order by count desc
+      `),
+        this.db.execute<{ operation: string; count: number }>(sql`
+        select h.operation, count(*)::int as count from ${iamHistory} h
+        left join ${identity} target on target.user_id = h.target_account_id and ${this.visible(actor, "iam.history.view", sql`target`)}
+        left join ${accessProfile} p on p.id = h.target_profile_id and ${this.profileScope(actor)}
+        where ${whereClause}
+        group by h.operation order by count desc limit 8
+      `),
+        this.db.execute<{ category: IdentityCategory; count: number }>(sql`
+        select ${category} as category, count(*)::int as count from ${iamHistory} h
+        left join ${identity} target on target.user_id = h.target_account_id and ${this.visible(actor, "iam.history.view", sql`target`)}
+        left join ${accessProfile} p on p.id = h.target_profile_id and ${this.profileScope(actor)}
+        where ${whereClause} and ${category} is not null
+        group by 1 order by count desc
+      `),
+        this.db.execute<{
+          date: string;
+          succeeded: number;
+          failed: number;
+        }>(sql`
+        select to_char(date_trunc('day', h.occurred_at), 'YYYY-MM-DD') as date,
+          count(*) filter (where h.outcome = 'succeeded')::int as succeeded,
+          count(*) filter (where h.outcome <> 'succeeded')::int as failed
+        from ${iamHistory} h
+        left join ${identity} target on target.user_id = h.target_account_id and ${this.visible(actor, "iam.history.view", sql`target`)}
+        left join ${accessProfile} p on p.id = h.target_profile_id and ${this.profileScope(actor)}
+        where ${whereClause} and h.occurred_at >= statement_timestamp() - interval '14 days'
+        group by 1 order by 1 asc
+      `),
+      ]);
+    return {
+      total: totals.rows[0]?.total ?? 0,
+      outcomes: outcomes.rows,
+      operations: operations.rows,
+      categories: categoryRows.rows,
+      daily: daily.rows,
+    };
+  }
+
+  async exportActivity(request: FastifyRequest, filter: ActivityFilter) {
+    const actor = await this.auth.authorize(request, "iam.history.view");
+    if (!actor.has("iam.export.run"))
+      throw new ForbiddenException("Access denied");
+    const result = await this.events(actor, {
+      ...filter,
+      page: 1,
+      pageSize: 2000,
+    });
+    const rows = result.items.map(activityRow);
+    return writeWorkbookReport([
+      {
+        name: "Audit Logs",
+        headings: [
+          "Event ID",
+          "Timestamp",
+          "Actor",
+          "Target",
+          "Category",
+          "Profile",
+          "Operation",
+          "Description",
+          "Outcome",
+        ],
+        rows: rows.map((row) => [
+          row.id,
+          row.time,
+          row.actor ?? "",
+          row.target ?? "",
+          row.category ?? "",
+          row.profile ?? "",
+          row.operation,
+          row.description ?? "",
+          row.outcome,
+        ]),
+      },
+      {
+        name: "Metadata",
+        headings: ["Filter", "Value"],
+        rows: [
+          ["Total exported rows", String(rows.length)],
+          ["Generated at", new Date().toISOString()],
+          ["Start date", filter.start ?? ""],
+          ["End date", filter.end ?? ""],
+          ["Operation", filter.operation ?? ""],
+          ["Outcome", filter.outcome ?? ""],
+          ["Category", filter.category ?? ""],
+        ],
+      },
+    ]);
   }
 }

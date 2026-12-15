@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { IamHeading } from "../workspace-components";
+import { DiffMetricStrip } from "../charts";
 import { Button, Feedback, Loading } from "../../components/ui";
 import { userError } from "../api";
 import { type Impact, type Permission, moduleLabel } from "./api";
@@ -250,6 +251,44 @@ export function ImpactDetails({
         <strong>{impact.affectedAccounts.toLocaleString()}</strong>{" "}
         {impact.affectedAccounts === 1 ? "account" : "accounts"} in this review.
       </p>
+      {impact.effective && (
+        <DiffMetricStrip
+          items={[
+            {
+              label: "Gain effective access",
+              value: impact.effective.gained,
+              tone: "gain",
+            },
+            {
+              label: "Lose effective access",
+              value: impact.effective.lost,
+              tone: impact.effective.lost > 0 ? "loss" : "neutral",
+            },
+            {
+              label: "Retain equivalent",
+              value: impact.effective.retained,
+              tone: "neutral",
+            },
+            {
+              label: "Scope changed",
+              value: impact.effective.scopeChanged,
+              tone: impact.effective.scopeChanged > 0 ? "warn" : "neutral",
+            },
+            {
+              label: "Invalidated grants",
+              value:
+                impact.effective.effectiveAssignmentsInvalid +
+                impact.effective.effectiveDelegationsInvalid,
+              tone:
+                impact.effective.effectiveAssignmentsInvalid +
+                  impact.effective.effectiveDelegationsInvalid >
+                0
+                  ? "loss"
+                  : "neutral",
+            },
+          ]}
+        />
+      )}
       <dl className="iam-data-list">
         {impact.effective && (
           <>

@@ -7,7 +7,7 @@ This is a product-level map, not a detailed functional specification. Detailed r
 | Module | Responsibility |
 |---|---|
 | **My Workspace** | Universal authenticated workspace with access-aware content, unified My Profile, tasks, notifications, quick actions, and content based on identity category and assigned access. |
-| **Fusion IAM** | Overview, User Management, Bulk Operations, Access Profiles, Access Assignments, User Access and Activity History. Owns onboarding, credentials, account lifecycle, Default Access, delegated access and authorization contracts. See the [Phase 02 plan](../phases/phase-02/PLAN.md). |
+| **Fusion IAM** | Overview, Central Directory, Bulk Management, Access Profiles, Access Assignments, User Access (Access Intelligence), Audit Logs, and Configuration (Organizational Hierarchy, University IDs, Custom Identity Attributes). Owns onboarding, credentials, account lifecycle, Default Access, delegated access, batch governance, access intelligence, and authorization contracts. See the [Phase 02 plan](../phases/phase-02/PLAN.md). |
 | **Academic Management** | Academic years, calendars, terms, schools, departments, programmes, curriculum, course catalogue, batches, cohorts, sections, course offerings, teaching allocations, timetables, and academic regulations. |
 | **Admissions CRM** | Leads, counsellors, follow-ups, applications, intakes, seats, merit, admission processing, and handover to enrollment. |
 | **Student Management** | Enrollment and student records; cohort/section assignment; semester registration; progression, promotion, and retention; backlogs, transfers, withdrawals, and graduation. |

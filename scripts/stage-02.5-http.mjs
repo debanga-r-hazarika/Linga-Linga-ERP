@@ -22,7 +22,7 @@ const matchPlan = [
   ["overview assignments", "with grants as materialized"],
   ["reverse inspection", "matching_profiles as materialized"],
   ["activity filtering", 'from "iam_history" h'],
-  ["profile cohort", "select candidate.id from ("],
+  ["profile cohort", "candidate.id from ("],
 ];
 function capturePlans(...args) {
   const statement =

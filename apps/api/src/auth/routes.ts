@@ -334,6 +334,12 @@ export function registerAuthentication(
       category: profile.category,
       state: profile.state,
       ...iamWorkspaceCapabilities(effective),
+      ...(effective?.has("iam.identity-attributes.manage")
+        ? { manageIdentityAttributes: true }
+        : {}),
+      ...(effective?.has("iam.organization.view")
+        ? { configuration: true }
+        : {}),
       ...(effective?.has("iam.directory.view") ? { userManagement: true } : {}),
       ...(effective?.has("iam.profile.view") ? { accessProfiles: true } : {}),
       ...(effective &&

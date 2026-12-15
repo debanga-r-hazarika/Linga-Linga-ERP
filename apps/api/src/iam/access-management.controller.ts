@@ -9,6 +9,7 @@ import {
   Post,
   Query,
   Req,
+  Res,
   UseInterceptors,
 } from "@nestjs/common";
 import {
@@ -35,7 +36,7 @@ import {
   MinLength,
   ValidateNested,
 } from "class-validator";
-import type { FastifyRequest } from "fastify";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import type {
   DomainScopeType,
   IdentityCategory,
@@ -75,6 +76,58 @@ class Page {
   @Max(10000)
   page?: number;
 }
+class ProfileCompareQuery {
+  @ApiProperty() @IsString() @MinLength(1) @MaxLength(128) left!: string;
+  @ApiProperty() @IsString() @MinLength(1) @MaxLength(128) right!: string;
+}
+
+class AffectedQuery extends Page {
+  @ApiPropertyOptional({ enum: categories })
+  @IsOptional()
+  @IsIn(categories)
+  category?: IdentityCategory;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  search?: string;
+}
+
+class LandscapeQuery extends Page {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  search?: string;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  profileId?: string;
+  @ApiPropertyOptional({ enum: categories })
+  @IsOptional()
+  @IsIn(categories)
+  category?: IdentityCategory;
+  @ApiPropertyOptional({ enum: ["direct", "assistant", "temporary"] })
+  @IsOptional()
+  @IsIn(["direct", "assistant", "temporary"])
+  sourceType?: "direct" | "assistant" | "temporary";
+  @ApiPropertyOptional({ enum: ["active", "scheduled", "expired", "revoked"] })
+  @IsOptional()
+  @IsIn(["active", "scheduled", "expired", "revoked"])
+  status?: "active" | "scheduled" | "expired" | "revoked";
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  scopeType?: string;
+  @ApiPropertyOptional({ enum: [10, 25, 50] })
+  @IsOptional()
+  @Type(() => Number)
+  @IsIn([10, 25, 50])
+  pageSize?: number;
+}
+
 class ProfileSearch extends Page {
   @ApiPropertyOptional()
   @IsOptional()
@@ -258,6 +311,17 @@ export class AccessManagementController {
     return this.profiles.permissions(request);
   }
 
+  @Get("profiles/compare")
+  @ApiOperation({
+    summary: "Compare permissions and population of two visible profiles",
+  })
+  compareProfiles(
+    @Req() request: FastifyRequest,
+    @Query() query: ProfileCompareQuery,
+  ) {
+    return this.profiles.compare(request, query.left, query.right);
+  }
+
   @Get("profiles/:id")
   @ApiOperation({
     summary: "Read a profile, its visible assignees and activity",
@@ -268,6 +332,70 @@ export class AccessManagementController {
     @Query() { page }: Page,
   ) {
     return this.profiles.get(request, id, page);
+  }
+
+  @Get("profiles/:id/affected")
+  @ApiOperation({
+    summary: "List paginated authorized identities assigned this profile",
+  })
+  affected(
+    @Req() request: FastifyRequest,
+    @Param() { id }: IdParam,
+    @Query() query: AffectedQuery,
+  ) {
+    return this.profiles.affected(request, id, query);
+  }
+
+  @Post("profiles/:id/export")
+  @ApiOperation({
+    summary: "Export authorized assignees and permissions for one profile",
+  })
+  async exportProfile(
+    @Req() request: FastifyRequest,
+    @Param() { id }: IdParam,
+    @Res() reply: FastifyReply,
+  ) {
+    const bytes = await this.profiles.exportAffected(request, id);
+    return reply
+      .code(200)
+      .header("Cache-Control", "private, no-store")
+      .header("X-Content-Type-Options", "nosniff")
+      .header(
+        "Content-Disposition",
+        'attachment; filename="iam-profile-assignees.xlsx"',
+      )
+      .type("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+      .send(bytes);
+  }
+
+  @Get("assignments")
+  @ApiOperation({
+    summary: "List institution-wide authorized assignments with filters",
+  })
+  landscape(@Req() request: FastifyRequest, @Query() query: LandscapeQuery) {
+    return this.assignments.landscape(request, query);
+  }
+
+  @Post("assignments/export")
+  @ApiOperation({
+    summary: "Export filtered authorized access assignments to XLSX",
+  })
+  async exportLandscape(
+    @Req() request: FastifyRequest,
+    @Query() query: LandscapeQuery,
+    @Res() reply: FastifyReply,
+  ) {
+    const bytes = await this.assignments.exportLandscape(request, query);
+    return reply
+      .code(200)
+      .header("Cache-Control", "private, no-store")
+      .header("X-Content-Type-Options", "nosniff")
+      .header(
+        "Content-Disposition",
+        'attachment; filename="iam-access-assignments.xlsx"',
+      )
+      .type("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+      .send(bytes);
   }
 
   @Post("profiles")

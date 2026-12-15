@@ -38,9 +38,15 @@ const DefaultAccess = lazy(() =>
     default: module.DefaultAccessPage,
   })),
 );
+const Entitlements = lazy(() =>
+  routeLoaders.accessProfiles().then((module) => ({
+    default: module.EntitlementsPage,
+  })),
+);
 const AccessAssignments = lazy(routeLoaders.accessAssignments);
 const TemporaryAccess = lazy(routeLoaders.temporaryAccess);
 
+const Configuration = lazy(() => import("./iam/configuration"));
 const IamOverview = lazy(routeLoaders.iamOverview);
 const IamUserAccess = lazy(routeLoaders.iamUserAccess);
 const IamActivity = lazy(routeLoaders.iamActivity);
@@ -130,15 +136,18 @@ export function App() {
       "/change-initial-password": "Change temporary password",
       "/workspace": "My Workspace",
       "/profile": "My Profile",
+      "/iam/configuration": "Configuration",
       "/iam/overview": "Fusion IAM Overview",
       "/iam/user-access": "User Access",
-      "/iam/activity": "Activity History",
-      "/iam/users": "User Management",
-      "/iam/bulk": "Bulk Operations",
+      "/iam/activity": "Audit Logs",
+      "/iam/audit-logs": "Audit Logs",
+      "/iam/users": "Central Directory",
+      "/iam/bulk": "Bulk Management",
       "/iam/users/new": "Create User",
       "/iam/profiles": "Access Profiles",
       "/iam/profiles/new": "Create Access Profile",
       "/iam/profiles/defaults": "Default Access",
+      "/iam/profiles/entitlements": "Entitlements",
       "/iam/assignments": "Access Assignments",
       "/profile/temporary-access": "Temporary Access",
     };
@@ -148,12 +157,13 @@ export function App() {
           ? "User Details"
           : pathname.startsWith("/iam/user-access/")
             ? "User Access"
-            : pathname.startsWith("/iam/activity/")
-              ? "Activity Details"
+            : pathname.startsWith("/iam/activity/") ||
+                pathname.startsWith("/iam/audit-logs/")
+              ? "Audit Log Details"
               : pathname.startsWith("/iam/profiles/")
                 ? "Access Profile Details"
                 : pathname.startsWith("/iam/bulk/")
-                  ? "Bulk Operations"
+                  ? "Bulk Management"
                   : "The Great ERP")) +
       " | " +
       institution.name;
@@ -192,17 +202,29 @@ export function App() {
         <Route path="/workspace" element={<Workspace />} />
         <Route path="/profile" element={<Profile />} />
         <Route path="/iam" element={<IamLanding />} />
+        <Route path="/iam/configuration" element={<Configuration />} />
         <Route path="/iam/overview" element={<IamOverview />} />
         <Route path="/iam/user-access/:id?" element={<IamUserAccessRoute />} />
         <Route path="/iam/activity/:id?" element={<IamActivityRoute />} />
+        <Route path="/iam/audit-logs/:id?" element={<IamActivityRoute />} />
         <Route path="/iam/users" element={<UserDirectory />} />
+        <Route
+          path="/iam/directory"
+          element={<Navigate to="/iam/users" replace />}
+        />
+        <Route
+          path="/iam/directory"
+          element={<Navigate to="/iam/users" replace />}
+        />
         <Route path="/iam/bulk" element={<BulkOperations />} />
+        <Route path="/iam/bulk/new/:operation" element={<BulkOperations />} />
         <Route path="/iam/bulk/:id" element={<BulkOperations />} />
         <Route path="/iam/users/new" element={<CreateUser />} />
         <Route path="/iam/users/:id" element={<UserDetails />} />
         <Route path="/iam/profiles" element={<AccessProfiles />} />
         <Route path="/iam/profiles/new" element={<ProfileEditor />} />
         <Route path="/iam/profiles/defaults" element={<DefaultAccess />} />
+        <Route path="/iam/profiles/entitlements" element={<Entitlements />} />
         <Route path="/iam/profiles/:id" element={<ProfileDetails />} />
         <Route path="/iam/profiles/:id/edit" element={<ProfileEditor />} />
         <Route path="/iam/assignments" element={<AccessAssignments />} />

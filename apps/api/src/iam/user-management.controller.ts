@@ -2,6 +2,7 @@ import {
   Body,
   CallHandler,
   Controller,
+  Delete,
   ExecutionContext,
   Get,
   HttpCode,
@@ -28,8 +29,10 @@ import { Type } from "class-transformer";
 import {
   IsIn,
   IsInt,
+  IsObject,
   IsOptional,
   IsString,
+  IsUUID,
   Max,
   MaxLength,
   Min,
@@ -38,8 +41,11 @@ import {
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type {
   AccountStatus,
+  AttributePatch,
   CreateUserInput,
   IdentityCategory,
+  IdentityProfile,
+  IdentityRelationshipKind,
   ResetUserPasswordInput,
   UserSort,
 } from "@great/shared";
@@ -76,15 +82,65 @@ const directoryFields = {
     type: "array",
     items: { ...text, enum: ["edit", "reset", ...lifecycleActions] },
   },
+  affiliation: text,
+  originalYear: integer,
+  institutionalEmail: text,
+  designation: text,
+  semesterReference: text,
+  joiningDate: text,
+  specialization: text,
+  appointmentReference: text,
+  wardCount: integer,
 };
+const directoryRequiredKeys = [
+  "accountId",
+  "fullName",
+  "institutionalReference",
+  "username",
+  "category",
+  "status",
+  "defaultAccess",
+  "actions",
+];
 const detailFields = {
   ...directoryFields,
   revision: text,
   mustChangePassword: boolean,
   passwordConfigured: boolean,
   canLinkPerson: boolean,
+  canManageAffiliations: boolean,
+  canManageRelationships: boolean,
+  relationships: {
+    type: "array",
+    items: { type: "object", additionalProperties: true },
+  },
+  affiliations: {
+    type: "array",
+    items: {
+      type: "object",
+      properties: {
+        id: text,
+        unitId: text,
+        name: text,
+        code: text,
+        startedAt: text,
+        endedAt: { ...text, nullable: true },
+        archived: boolean,
+      },
+    },
+  },
   canViewAccess: boolean,
   canViewActivity: boolean,
+  originalYear: integer,
+  onboardingDate: text,
+  profile: { type: "object", additionalProperties: text },
+  customAttributes: { type: "object", additionalProperties: true },
+  canViewSensitiveProfile: boolean,
+  canEditSensitiveProfile: boolean,
+  originalAffiliation: {
+    type: "object",
+    properties: { name: text, code: text, archived: boolean },
+  },
 };
 const object = (properties: Record<string, object>) => ({
   type: "object",
@@ -114,6 +170,29 @@ class DirectoryQuery {
   @IsOptional()
   @IsIn(statuses)
   status?: AccountStatus;
+  @ApiPropertyOptional() @IsOptional() @IsUUID() organizationId?: string;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1900)
+  @Max(9999)
+  originalYear?: number;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(48)
+  attributeKey?: string;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(512)
+  attributeValue?: string;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(4096)
+  criteria?: string;
   @ApiPropertyOptional({ enum: sorts })
   @IsOptional()
   @IsIn(sorts)
@@ -184,11 +263,19 @@ class CreateUserBody extends TemporaryCredentials implements CreateUserInput {
   @ApiProperty({ enum: categories })
   @IsIn(categories)
   category!: IdentityCategory;
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsString()
   @MinLength(1)
   @MaxLength(80)
-  institutionalReference!: string;
+  institutionalReference?: string;
+  @ApiPropertyOptional() @IsOptional() @IsUUID() organizationId?: string;
+  @ApiPropertyOptional({ minimum: 1900, maximum: 9999 })
+  @IsOptional()
+  @IsInt()
+  @Min(1900)
+  @Max(9999)
+  originalYear?: number;
   @ApiProperty()
   @IsString()
   @MinLength(3)
@@ -202,9 +289,45 @@ class CreateUserBody extends TemporaryCredentials implements CreateUserInput {
   @MinLength(1)
   @MaxLength(128)
   linkAccountId?: string;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  accessProfileId?: string;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(256)
+  accessScope?: string;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  accessStartsAt?: string;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  accessExpiresAt?: string;
+  @ApiPropertyOptional({ type: "object", additionalProperties: text })
+  @IsOptional()
+  @IsObject()
+  profile?: IdentityProfile;
+  @ApiPropertyOptional({ type: "object", additionalProperties: true })
+  @IsOptional()
+  @IsObject()
+  attributes?: AttributePatch;
 }
 
 class UpdateUserBody {
+  @ApiPropertyOptional({ type: "object", additionalProperties: text })
+  @IsOptional()
+  @IsObject()
+  profile?: IdentityProfile;
+  @ApiPropertyOptional({ type: "object", additionalProperties: true })
+  @IsOptional()
+  @IsObject()
+  attributes?: AttributePatch;
   @ApiProperty()
   @IsString()
   @MinLength(2)
@@ -216,6 +339,39 @@ class UpdateUserBody {
   @MaxLength(128)
   revision!: string;
 }
+class RelationshipBody {
+  @ApiProperty() @IsUUID() revision!: string;
+  @ApiProperty({ enum: ["add", "end"] }) @IsIn(["add", "end"]) action!:
+    "add" | "end";
+  @ApiPropertyOptional() @IsOptional() @IsUUID() relationshipId?: string;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  relatedId?: string;
+  @ApiPropertyOptional({ enum: ["parent", "guardian", "reports_to"] })
+  @IsOptional()
+  @IsIn(["parent", "guardian", "reports_to"])
+  kind?: IdentityRelationshipKind;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  startsAt?: string;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  expiresAt?: string;
+}
+
+class AffiliationBody {
+  @ApiProperty() @IsUUID() unitId!: string;
+  @ApiProperty({ enum: ["add", "end"] }) @IsIn(["add", "end"]) action!:
+    "add" | "end";
+  @ApiProperty() @IsUUID() revision!: string;
+}
+
 class ResetPasswordBody
   extends TemporaryCredentials
   implements ResetUserPasswordInput
@@ -266,16 +422,57 @@ export class UserManagementController {
   })
   @ApiOkResponse({
     schema: object({
-      users: { type: "array", items: object(directoryFields) },
+      users: {
+        type: "array",
+        items: { ...object(directoryFields), required: directoryRequiredKeys },
+      },
       count: integer,
       page: integer,
       pageSize: integer,
       categories: categoryList,
       createCategories: categoryList,
+      identityProfileCategories: categoryList,
+      canFilterOrganization: boolean,
+      filterableAttributes: {
+        type: "array",
+        items: { type: "object", additionalProperties: true },
+      },
+      sensitiveIdentityEditCategories: categoryList,
     }),
   })
   directory(@Req() request: FastifyRequest, @Query() query: DirectoryQuery) {
     return this.users.directory(request, query);
+  }
+
+  @Get("summary")
+  @ApiOperation({
+    summary:
+      "Authorized institution, category, organization and lifecycle attention summary",
+  })
+  summary(@Req() request: FastifyRequest) {
+    return this.users.directorySummary(request);
+  }
+
+  @Get("views")
+  @ApiOperation({
+    summary: "List this operator’s authorized saved Directory views",
+  })
+  listViews(@Req() request: FastifyRequest) {
+    return this.users.listViews(request);
+  }
+
+  @Post("views")
+  @ApiOperation({
+    summary: "Save this operator’s filters, sorting and visible columns",
+  })
+  saveView(@Req() request: FastifyRequest, @Body() body: unknown) {
+    return this.users.saveView(request, body);
+  }
+
+  @Delete("views/:id")
+  @HttpCode(204)
+  deleteView(@Req() request: FastifyRequest, @Param("id") id: string) {
+    return this.users.deleteView(request, id);
   }
 
   @Get("username")
@@ -311,7 +508,23 @@ export class UserManagementController {
   @ApiOperation({
     summary: "Read one authorized user's details and available actions",
   })
-  @ApiOkResponse({ schema: object(detailFields) })
+  @ApiOkResponse({
+    schema: {
+      ...object(detailFields),
+      required: Object.keys(detailFields).filter(
+        (key) =>
+          ![
+            "originalYear",
+            "originalAffiliation",
+            "onboardingDate",
+            "profile",
+            "canViewSensitiveProfile",
+            "canEditSensitiveProfile",
+            "customAttributes",
+          ].includes(key),
+      ),
+    },
+  })
   detail(@Req() request: FastifyRequest, @Param() params: AccountParam) {
     return this.users.detail(request, params.id);
   }
@@ -319,7 +532,7 @@ export class UserManagementController {
   @Patch(":id")
   @HttpCode(204)
   @ApiOperation({
-    summary: "Change a user's full name at the supplied revision",
+    summary: "Update an authorized identity record at the supplied revision",
   })
   @ApiNoContentResponse()
   update(
@@ -328,6 +541,32 @@ export class UserManagementController {
     @Body() body: UpdateUserBody,
   ) {
     return this.users.update(request, params.id, body);
+  }
+
+  @Post(":id/relationships")
+  @HttpCode(204)
+  @ApiOperation({ summary: "Add or end an authorized identity relationship" })
+  @ApiNoContentResponse()
+  relationship(
+    @Req() request: FastifyRequest,
+    @Param() params: AccountParam,
+    @Body() body: RelationshipBody,
+  ) {
+    return this.users.changeRelationship(request, params.id, body);
+  }
+
+  @Post(":id/affiliations")
+  @HttpCode(204)
+  @ApiOperation({
+    summary: "Add or end an authorized organizational affiliation",
+  })
+  @ApiNoContentResponse()
+  affiliation(
+    @Req() request: FastifyRequest,
+    @Param() params: AccountParam,
+    @Body() body: AffiliationBody,
+  ) {
+    return this.users.changeAffiliation(request, params.id, body);
   }
 
   @Post(":id/reset-password")

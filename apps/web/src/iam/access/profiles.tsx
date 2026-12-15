@@ -1,17 +1,35 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { Layers3, Plus, Search, ShieldCheck } from "lucide-react";
+import {
+  Download,
+  Eye,
+  GitCompare,
+  KeyRound,
+  Layers3,
+  Plus,
+  Search,
+  ShieldCheck,
+} from "lucide-react";
 import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
 } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import type { IdentityCategory } from "@great/shared";
-import { Button, Dialog, Feedback, Field } from "../../components/ui";
+import type { IdentityCategory, ProfileComparison } from "@great/shared";
+import {
+  Badge,
+  Button,
+  Dialog,
+  Feedback,
+  Field,
+  Loading,
+} from "../../components/ui";
 import { useMediaQuery } from "../../lib/use-media-query";
 import { categoryLabels, userError, userHref } from "../api";
+import { ChartCard, DiffMetricStrip, HorizontalBarList } from "../charts";
 import {
   accessRequest,
   dateLabel,
@@ -40,17 +58,35 @@ const categoryText = (items: readonly IdentityCategory[]) =>
   items.map((category) => categoryLabels[category]).join(", ");
 const profileType = (profile: ProfileRow) =>
   profile.kind === "baseline"
-    ? "Default Access"
+    ? "Birthright / Default"
     : profile.policy === "protected"
       ? "Ultra-privileged"
       : profile.kind === "standard"
         ? "System-managed"
         : "Institution profile";
 
+function ProfileTypeBadges({ profile }: { profile: ProfileRow }) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {profile.kind === "baseline" ? (
+        <Badge variant="info">Birthright / Default</Badge>
+      ) : profile.kind === "standard" ? (
+        <Badge variant="neutral">System-managed</Badge>
+      ) : (
+        <Badge variant="status">Institution</Badge>
+      )}
+      {profile.policy === "protected" && (
+        <Badge variant="warning">Ultra-privileged</Badge>
+      )}
+    </div>
+  );
+}
+
 function editDestination(
   profile: ProfileRow,
   canManage: boolean,
   editableDefaults: readonly IdentityCategory[],
+  canManageStandard = false,
 ) {
   const category = profile.categories[0];
   if (
@@ -62,7 +98,12 @@ function editDestination(
       to: profilesRoot + "/defaults?category=" + category,
       label: "Edit Default Access",
     };
-  if (profile.kind === "custom" && profile.policy !== "protected" && canManage)
+  if (
+    (profile.kind === "custom" &&
+      profile.policy !== "protected" &&
+      canManage) ||
+    (profile.kind === "standard" && canManageStandard)
+  )
     return { to: profilesRoot + "/" + profile.id + "/edit", label: "Edit" };
 }
 
@@ -91,8 +132,40 @@ export default function ProfilesDirectory() {
     return () => clearTimeout(timer);
   }, [search, term, setParams]);
   const data = query.data;
-  const showActions =
-    data && (data.canManage || data.editableDefaultCategories.length > 0);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [compareLeft, setCompareLeft] = useState("");
+  const [compareRight, setCompareRight] = useState("");
+  const comparison = useAccessQuery<ProfileComparison>(
+    "/profiles/compare?left=" +
+      encodeURIComponent(compareLeft) +
+      "&right=" +
+      encodeURIComponent(compareRight),
+    compareOpen &&
+      Boolean(compareLeft && compareRight && compareLeft !== compareRight),
+  );
+  const categoryFilter = params.get("category") ?? "";
+  const privilegeFilter = params.get("privilege") ?? "";
+  const visibleProfiles = useMemo(() => {
+    if (!data?.profiles) return [];
+    return data.profiles.filter((profile) => {
+      if (
+        categoryFilter &&
+        !profile.categories.includes(categoryFilter as IdentityCategory)
+      ) {
+        return false;
+      }
+      if (privilegeFilter === "protected" && profile.policy !== "protected") {
+        return false;
+      }
+      if (privilegeFilter === "analyst" && profile.policy !== "analyst") {
+        return false;
+      }
+      if (privilegeFilter === "manager" && profile.policy !== "manager") {
+        return false;
+      }
+      return true;
+    });
+  }, [data?.profiles, categoryFilter, privilegeFilter]);
   function update(field: string, value: string) {
     setParams((current) => {
       const next = new URLSearchParams(current);
@@ -110,6 +183,19 @@ export default function ProfilesDirectory() {
         description="Set up reusable permissions and review the users who receive them."
         actions={
           <>
+            <Link
+              className="button button-secondary"
+              to={profilesRoot + "/entitlements"}
+            >
+              <KeyRound size={15} strokeWidth={1.65} aria-hidden="true" />
+              <span>View entitlements</span>
+            </Link>
+            <Button onClick={() => setCompareOpen((current) => !current)}>
+              <GitCompare size={15} strokeWidth={1.65} aria-hidden="true" />
+              <span>
+                {compareOpen ? "Hide comparison" : "Compare profiles"}
+              </span>
+            </Button>
             {data?.canViewDefaults && (
               <Link
                 className="button button-secondary"
@@ -131,6 +217,161 @@ export default function ProfilesDirectory() {
           </>
         }
       />
+      {data && (
+        <div className="iam-split-grid iam-section">
+          <ChartCard
+            title="Profile portfolio distribution"
+            subtitle="Configured profiles in your scope"
+          >
+            <DiffMetricStrip
+              items={[
+                {
+                  label: "Total profiles",
+                  value: data.profiles.length,
+                  tone: "neutral",
+                },
+                {
+                  label: "Institution",
+                  value: data.profiles.filter((p) => p.kind === "custom")
+                    .length,
+                  tone: "gain",
+                },
+                {
+                  label: "System-managed",
+                  value: data.profiles.filter((p) => p.kind === "standard")
+                    .length,
+                  tone: "neutral",
+                },
+                {
+                  label: "Protected",
+                  value: data.profiles.filter((p) => p.policy === "protected")
+                    .length,
+                  tone: "warn",
+                },
+              ]}
+            />
+          </ChartCard>
+          <ChartCard
+            title="Top assigned profiles"
+            subtitle="Current assignment population by profile"
+          >
+            <HorizontalBarList
+              items={[...data.profiles]
+                .filter((p) => p.kind !== "baseline" && p.assignedCount > 0)
+                .sort((a, b) => b.assignedCount - a.assignedCount)
+                .slice(0, 5)
+                .map((p) => ({
+                  id: p.id,
+                  label: p.name,
+                  sublabel: `${p.permissionCount} permissions`,
+                  value: p.assignedCount,
+                }))}
+              emptyLabel="No assigned custom or system profiles yet."
+            />
+          </ChartCard>
+        </div>
+      )}
+      {compareOpen && data && (
+        <section
+          className="iam-panel iam-section"
+          aria-label="Compare two access profiles"
+        >
+          <h2>Compare two access profiles</h2>
+          <div className="iam-details-grid">
+            <label className="field">
+              Left profile
+              <select
+                value={compareLeft}
+                onChange={(event) => setCompareLeft(event.target.value)}
+              >
+                <option value="">Select first profile</option>
+                {data.profiles.map((profile) => (
+                  <option key={profile.id} value={profile.id}>
+                    {profile.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              Right profile
+              <select
+                value={compareRight}
+                onChange={(event) => setCompareRight(event.target.value)}
+              >
+                <option value="">Select second profile</option>
+                {data.profiles
+                  .filter((profile) => profile.id !== compareLeft)
+                  .map((profile) => (
+                    <option key={profile.id} value={profile.id}>
+                      {profile.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          </div>
+          {compareLeft && compareRight && (
+            <AccessLoad
+              pending={comparison.isPending}
+              error={comparison.error}
+              retry={() => void comparison.refetch()}
+            >
+              {comparison.data && (
+                <div className="access-stack">
+                  <DiffMetricStrip
+                    items={[
+                      {
+                        label: "Shared permissions",
+                        value: comparison.data.sharedPermissions.length,
+                        tone: "neutral",
+                      },
+                      {
+                        label: comparison.data.left.name + " only",
+                        value: comparison.data.leftOnlyPermissions.length,
+                        tone: "gain",
+                      },
+                      {
+                        label: comparison.data.right.name + " only",
+                        value: comparison.data.rightOnlyPermissions.length,
+                        tone: "warn",
+                      },
+                    ]}
+                  />
+                  <div className="iam-details-grid">
+                    <div className="iam-subpanel">
+                      <strong>Only in {comparison.data.left.name}</strong>
+                      <ul className="access-preview-users">
+                        {comparison.data.leftOnlyPermissions.length ? (
+                          comparison.data.leftOnlyPermissions.map((p) => (
+                            <li key={p.id}>
+                              {moduleLabel(p.module)} · {p.label}
+                            </li>
+                          ))
+                        ) : (
+                          <li>None</li>
+                        )}
+                      </ul>
+                    </div>
+                    <div className="iam-subpanel">
+                      <strong>Only in {comparison.data.right.name}</strong>
+                      <ul className="access-preview-users">
+                        {comparison.data.rightOnlyPermissions.length ? (
+                          comparison.data.rightOnlyPermissions.map((p) => (
+                            <li key={p.id}>
+                              {moduleLabel(p.module)} · {p.label}
+                            </li>
+                          ))
+                        ) : (
+                          <li>None</li>
+                        )}
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </AccessLoad>
+          )}
+        </section>
+      )}
       <section className="iam-panel" aria-label="Access profile directory">
         <div className="iam-toolbar">
           <label className="iam-search">
@@ -169,7 +410,43 @@ export default function ProfilesDirectory() {
               <option value="disabled">Disabled</option>
             </select>
           </label>
-          {Boolean(search || params.get("kind") || params.get("status")) && (
+          <label className="iam-select">
+            <span className="sr-only">Eligible category</span>
+            <select
+              aria-label="Eligible category"
+              value={categoryFilter}
+              onChange={(event) => update("category", event.target.value)}
+            >
+              <option value="">All categories</option>
+              {categoryKeys.map((category) => (
+                <option key={category} value={category}>
+                  {categoryLabels[category]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="iam-select">
+            <span className="sr-only">Privilege classification</span>
+            <select
+              aria-label="Privilege classification"
+              value={privilegeFilter}
+              onChange={(event) => update("privilege", event.target.value)}
+            >
+              <option value="">All privilege levels</option>
+              <option value="protected">
+                Ultra-privileged (Superuser only)
+              </option>
+              <option value="manager">Manager &amp; Superuser</option>
+              <option value="analyst">Manager &amp; Analyst assignable</option>
+            </select>
+          </label>
+          {Boolean(
+            search ||
+            params.get("kind") ||
+            params.get("status") ||
+            categoryFilter ||
+            privilegeFilter,
+          ) && (
             <button
               type="button"
               className="iam-quiet-link"
@@ -188,7 +465,7 @@ export default function ProfilesDirectory() {
           retry={() => void query.refetch()}
         >
           {data &&
-            (data.profiles.length ? (
+            (visibleProfiles.length ? (
               <>
                 {!isMobile ? (
                   <div
@@ -202,102 +479,18 @@ export default function ProfilesDirectory() {
                       <thead>
                         <tr>
                           <th scope="col">Profile</th>
+                          <th scope="col">Type</th>
                           <th scope="col">Eligible categories</th>
                           <th scope="col">Permissions</th>
                           <th scope="col">Assigned users</th>
                           <th scope="col">Availability</th>
-                          {showActions && <th scope="col">Actions</th>}
+                          <th scope="col">Actions</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {data.profiles.map((profile) => {
-                          const edit = editDestination(
-                            profile,
-                            data.canManage &&
-                              profile.categories.every((category) =>
-                                data.managedCategories.includes(category),
-                              ),
-                            data.editableDefaultCategories,
-                          );
-                          return (
-                            <tr key={profile.id}>
-                              <th scope="row">
-                                <Link
-                                  to={profilesRoot + "/" + profile.id}
-                                  className="iam-record"
-                                >
-                                  <Layers3
-                                    size={15}
-                                    strokeWidth={1.65}
-                                    aria-hidden="true"
-                                  />
-                                  <span>{profile.name}</span>
-                                </Link>
-                                <small>
-                                  {profileType(profile)} ·{" "}
-                                  {profile.description || "No description"}
-                                </small>
-                              </th>
-                              <td>{categoryText(profile.categories)}</td>
-                              <td>{profile.permissionCount}</td>
-                              <td>
-                                {profile.kind === "baseline"
-                                  ? "Automatic"
-                                  : profile.assignedCount}
-                              </td>
-                              <td>
-                                <span
-                                  className={
-                                    "iam-status " +
-                                    (profile.disabled
-                                      ? ""
-                                      : "iam-status-active")
-                                  }
-                                >
-                                  <span aria-hidden="true" />
-                                  {profile.disabled ? "Disabled" : "Available"}
-                                </span>
-                              </td>
-                              {showActions && (
-                                <td>
-                                  {edit ? (
-                                    <Link
-                                      className="iam-quiet-link"
-                                      to={edit.to}
-                                      aria-label={
-                                        edit.label === "Edit"
-                                          ? "Edit " + profile.name
-                                          : edit.label + " for " + profile.name
-                                      }
-                                    >
-                                      {edit.label}
-                                    </Link>
-                                  ) : (
-                                    <span className="iam-muted">Read only</span>
-                                  )}
-                                </td>
-                              )}
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <ul className="iam-mobile-list" aria-label="Access profiles">
-                    {data.profiles.map((profile) => {
-                      const edit = editDestination(
-                        profile,
-                        data.canManage &&
-                          profile.categories.every((category) =>
-                            data.managedCategories.includes(category),
-                          ),
-                        data.editableDefaultCategories,
-                      );
-                      return (
-                        <li key={profile.id} className="access-mobile-card">
-                          <div className="access-mobile-card-head">
-                            <div className="min-w-0">
+                        {visibleProfiles.map((profile) => (
+                          <tr key={profile.id}>
+                            <th scope="row">
                               <Link
                                 to={profilesRoot + "/" + profile.id}
                                 className="iam-record"
@@ -309,51 +502,107 @@ export default function ProfilesDirectory() {
                                 />
                                 <span>{profile.name}</span>
                               </Link>
-                              <p className="mt-1">
-                                {profileType(profile)} ·{" "}
+                              <small>
                                 {profile.description || "No description"}
-                              </p>
-                            </div>
-                            <span
-                              className={
-                                "iam-status shrink-0 " +
-                                (profile.disabled ? "" : "iam-status-active")
-                              }
-                            >
-                              <span aria-hidden="true" />
-                              {profile.disabled ? "Disabled" : "Available"}
-                            </span>
-                          </div>
-                          <div className="access-mobile-card-meta">
-                            <span>{categoryText(profile.categories)}</span>
-                            <span>{profile.permissionCount} permissions</span>
-                            <span>
+                              </small>
+                            </th>
+                            <td>
+                              <ProfileTypeBadges profile={profile} />
+                            </td>
+                            <td>{categoryText(profile.categories)}</td>
+                            <td>{profile.permissionCount}</td>
+                            <td>
                               {profile.kind === "baseline"
                                 ? "Automatic"
-                                : `${profile.assignedCount} assigned`}
-                            </span>
-                            {showActions &&
-                              (edit ? (
-                                <Link
-                                  className="iam-quiet-link ml-auto"
-                                  to={edit.to}
-                                  aria-label={
-                                    edit.label === "Edit"
-                                      ? "Edit " + profile.name
-                                      : edit.label + " for " + profile.name
-                                  }
-                                >
-                                  {edit.label}
-                                </Link>
-                              ) : (
-                                <span className="iam-muted ml-auto">
-                                  Read only
-                                </span>
-                              ))}
+                                : profile.assignedCount}
+                            </td>
+                            <td>
+                              <span
+                                className={
+                                  "iam-status " +
+                                  (profile.disabled ? "" : "iam-status-active")
+                                }
+                              >
+                                <span aria-hidden="true" />
+                                {profile.disabled ? "Disabled" : "Available"}
+                              </span>
+                            </td>
+                            <td>
+                              <Link
+                                to={profilesRoot + "/" + profile.id}
+                                className="icon-button icon-button-quiet"
+                                aria-label={"View details for " + profile.name}
+                                title="View profile details"
+                              >
+                                <Eye
+                                  size={16}
+                                  strokeWidth={1.75}
+                                  aria-hidden="true"
+                                />
+                              </Link>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <ul className="iam-mobile-list" aria-label="Access profiles">
+                    {visibleProfiles.map((profile) => (
+                      <li key={profile.id} className="access-mobile-card">
+                        <div className="access-mobile-card-head">
+                          <div className="min-w-0">
+                            <Link
+                              to={profilesRoot + "/" + profile.id}
+                              className="iam-record"
+                            >
+                              <Layers3
+                                size={15}
+                                strokeWidth={1.65}
+                                aria-hidden="true"
+                              />
+                              <span>{profile.name}</span>
+                            </Link>
+                            <p className="mt-1">
+                              {profile.description || "No description"}
+                            </p>
+                            <div className="mt-1.5">
+                              <ProfileTypeBadges profile={profile} />
+                            </div>
                           </div>
-                        </li>
-                      );
-                    })}
+                          <span
+                            className={
+                              "iam-status shrink-0 " +
+                              (profile.disabled ? "" : "iam-status-active")
+                            }
+                          >
+                            <span aria-hidden="true" />
+                            {profile.disabled ? "Disabled" : "Available"}
+                          </span>
+                        </div>
+                        <div className="access-mobile-card-meta">
+                          <span>{categoryText(profile.categories)}</span>
+                          <span>{profile.permissionCount} permissions</span>
+                          <span>
+                            {profile.kind === "baseline"
+                              ? "Automatic"
+                              : `${profile.assignedCount} assigned`}
+                          </span>
+                          <Link
+                            to={profilesRoot + "/" + profile.id}
+                            className="icon-button icon-button-quiet ml-auto"
+                            aria-label={"View details for " + profile.name}
+                            title="View profile details"
+                          >
+                            <Eye
+                              size={16}
+                              strokeWidth={1.75}
+                              aria-hidden="true"
+                            />
+                          </Link>
+                        </div>
+                      </li>
+                    ))}
                   </ul>
                 )}
                 <PageControl
@@ -385,14 +634,75 @@ export default function ProfilesDirectory() {
 
 export function ProfileDetails() {
   const id = useParams().id ?? "";
+  if (id === "entitlements") return <EntitlementsPage />;
+  return <ProfileDetailsView id={id} />;
+}
+
+function ProfileDetailsView({ id }: { id: string }) {
   const [page, setPage] = useState(1);
+  const [affectedSearch, setAffectedSearch] = useState("");
+  const [affectedCategory, setAffectedCategory] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
   const query = useAccessQuery<ProfileDetail>(
     "/profiles/" + encodeURIComponent(id) + "?page=" + page,
   );
+  const affectedParams = new URLSearchParams({
+    page: String(page),
+    ...(affectedSearch.trim() ? { search: affectedSearch.trim() } : {}),
+    ...(affectedCategory ? { category: affectedCategory } : {}),
+  });
+  const affectedQuery = useAccessQuery<{
+    items: {
+      accountId: string;
+      fullName: string;
+      username: string;
+      reference: string;
+      category: IdentityCategory;
+      scopeType: string;
+      resourceId: string | null;
+      startsAt: string;
+      expiresAt: string | null;
+    }[];
+    count: number;
+    page: number;
+    pageSize: number;
+  }>(
+    "/profiles/" + encodeURIComponent(id) + "/affected?" + affectedParams,
+    Boolean(query.data && query.data.kind !== "baseline"),
+  );
+  async function exportAffected() {
+    setExporting(true);
+    setExportError("");
+    try {
+      const response = await fetch(
+        "/api/iam/access/profiles/" + encodeURIComponent(id) + "/export",
+        { method: "POST", credentials: "include" },
+      );
+      if (!response.ok)
+        throw new Error("Unable to export affected identities.");
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `iam-profile-${id}.xlsx`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      setExportError(userError(err));
+    } finally {
+      setExporting(false);
+    }
+  }
   const item = query.data;
   const edit =
     item &&
-    editDestination(item, item.canManage, item.editableDefaultCategories);
+    editDestination(
+      item,
+      item.canManage,
+      item.editableDefaultCategories,
+      item.kind === "standard" && item.canManage,
+    );
   const modules = new Map<string, ProfileDetail["permissions"]>();
   for (const permission of item?.permissions ?? []) {
     const group = modules.get(permission.module) ?? [];
@@ -406,13 +716,27 @@ export function ProfileDetails() {
         description={item?.description}
         back={{ to: profilesRoot, label: "Access Profiles" }}
         actions={
-          edit && (
-            <Link className="button button-primary" to={edit.to}>
-              {edit.label === "Edit" ? "Edit Access Profile" : edit.label}
-            </Link>
-          )
+          <>
+            {item && item.kind !== "baseline" && (
+              <Button
+                disabled={exporting}
+                onClick={() => void exportAffected()}
+              >
+                <Download size={15} strokeWidth={1.65} aria-hidden="true" />
+                <span>
+                  {exporting ? "Preparing Excel…" : "Export assignees Excel"}
+                </span>
+              </Button>
+            )}
+            {edit && (
+              <Link className="button button-primary" to={edit.to}>
+                {edit.label === "Edit" ? "Edit Access Profile" : edit.label}
+              </Link>
+            )}
+          </>
         }
       />
+      {exportError && <Feedback>{exportError}</Feedback>}
       <AccessLoad pending={query.isPending} error={query.error}>
         {item && (
           <div className="iam-details-grid">
@@ -473,31 +797,89 @@ export function ProfileDetails() {
             </section>
             {item.kind !== "baseline" && (
               <section className="iam-panel iam-section iam-activity">
-                <h2>Assigned users</h2>
-                {item.users.length ? (
+                <div className="iam-panel-heading">
+                  <h2>Assigned users</h2>
+                  <span className="iam-muted">
+                    {(
+                      affectedQuery.data?.count ?? item.assignedCount
+                    ).toLocaleString()}{" "}
+                    matching
+                  </span>
+                </div>
+                <div className="iam-details-grid">
+                  <label className="field">
+                    Search assignees
+                    <input
+                      type="search"
+                      placeholder="Name or institutional ID"
+                      value={affectedSearch}
+                      onChange={(event) => {
+                        setAffectedSearch(event.target.value);
+                        setPage(1);
+                      }}
+                    />
+                  </label>
+                  <label className="field">
+                    Filter category
+                    <select
+                      value={affectedCategory}
+                      onChange={(event) => {
+                        setAffectedCategory(event.target.value);
+                        setPage(1);
+                      }}
+                    >
+                      <option value="">All authorized categories</option>
+                      {categoryKeys.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {categoryLabels[cat]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                {(affectedQuery.data?.items ?? item.users).length ? (
                   <ul className="access-rows">
-                    {item.users.map((person) => (
-                      <li key={person.accountId}>
-                        <Link
-                          className="iam-quiet-link"
-                          to={userHref(person.accountId)}
-                        >
-                          {person.name}
-                        </Link>
-                        <span>
-                          {person.reference} · {categoryLabels[person.category]}
-                        </span>
-                      </li>
-                    ))}
+                    {affectedQuery.data
+                      ? affectedQuery.data.items.map((person) => (
+                          <li key={person.accountId + person.startsAt}>
+                            <Link
+                              className="iam-quiet-link"
+                              to={userHref(person.accountId)}
+                            >
+                              {person.fullName}
+                            </Link>
+                            <span>
+                              {person.reference} ·{" "}
+                              {categoryLabels[person.category]} ·{" "}
+                              {person.scopeType}
+                            </span>
+                          </li>
+                        ))
+                      : item.users.map((person) => (
+                          <li key={person.accountId}>
+                            <Link
+                              className="iam-quiet-link"
+                              to={userHref(person.accountId)}
+                            >
+                              {person.name}
+                            </Link>
+                            <span>
+                              {person.reference} ·{" "}
+                              {categoryLabels[person.category]}
+                            </span>
+                          </li>
+                        ))}
                   </ul>
                 ) : (
-                  <p>No assignments in your scope.</p>
+                  <p>No assignments match your filters in your scope.</p>
                 )}
-                {(item.assignedCount > item.pageSize || page > 1) && (
+                {((affectedQuery.data?.count ?? item.assignedCount) >
+                  (affectedQuery.data?.pageSize ?? item.pageSize) ||
+                  page > 1) && (
                   <PageControl
                     page={page}
-                    pageSize={item.pageSize}
-                    count={item.assignedCount}
+                    pageSize={affectedQuery.data?.pageSize ?? item.pageSize}
+                    count={affectedQuery.data?.count ?? item.assignedCount}
                     onChange={setPage}
                   />
                 )}
@@ -525,23 +907,131 @@ export function ProfileDetails() {
   );
 }
 
+const emptyProfileDraft = (): ProfileDraft => ({
+  name: "",
+  description: "",
+  categories: [],
+  permissions: [],
+  analystAssignable: false,
+  disabled: false,
+});
+
 function ProfileForm({
   item,
   permissions,
   managed,
+  existingProfiles = [],
+  totalProfiles = 0,
 }: {
   item?: ProfileDetail;
   permissions: Permission[];
   managed: IdentityCategory[];
+  existingProfiles?: ProfileRow[];
+  totalProfiles?: number;
 }) {
-  const [draft, setDraft] = useState<ProfileDraft>(() => ({
-    name: item?.name ?? "",
-    description: item?.description ?? "",
-    categories: item?.categories ?? [],
-    permissions: item?.permissions.map(({ id }) => id) ?? [],
-    analystAssignable: item?.policy === "analyst",
-    disabled: item?.disabled ?? false,
-  }));
+  const [mode, setMode] = useState<"scratch" | "existing">("scratch");
+  const [sourceId, setSourceId] = useState("");
+  const [sourceSearch, setSourceSearch] = useState("");
+  const [templateNotice, setTemplateNotice] = useState("");
+  const appliedSourceRef = useRef<string>("");
+  const [draft, setDraft] = useState<ProfileDraft>(() =>
+    item
+      ? {
+          name: item.name,
+          description: item.description,
+          categories: item.categories,
+          permissions: item.permissions.map(({ id }) => id),
+          analystAssignable: item.policy === "analyst",
+          disabled: item.disabled,
+        }
+      : emptyProfileDraft(),
+  );
+  const needsSourceSearch =
+    !item && mode === "existing" && totalProfiles > existingProfiles.length;
+  const filteredProfiles = useAccessQuery<Directory>(
+    "/profiles?kind=custom&search=" + encodeURIComponent(sourceSearch.trim()),
+    needsSourceSearch && sourceSearch.trim().length > 0,
+  );
+  const sourceOptions = (
+    needsSourceSearch && sourceSearch.trim().length > 0
+      ? (filteredProfiles.data?.profiles ?? [])
+      : existingProfiles
+  ).filter(
+    (profile) => profile.kind === "custom" && profile.policy !== "protected",
+  );
+  const sourceQuery = useAccessQuery<ProfileDetail>(
+    "/profiles/" + encodeURIComponent(sourceId),
+    !item && mode === "existing" && Boolean(sourceId),
+  );
+  useEffect(() => {
+    if (item || mode !== "existing" || !sourceId || !sourceQuery.data) return;
+    if (sourceQuery.data.id !== sourceId) return;
+    if (appliedSourceRef.current === sourceId) return;
+    appliedSourceRef.current = sourceId;
+    const source = sourceQuery.data;
+    const nextCategories = source.categories.filter((category) =>
+      managed.includes(category),
+    );
+    const permissionById = new Map(
+      permissions.map((permission) => [permission.id, permission]),
+    );
+    const nextAutoIds = new Set(
+      permissions
+        .filter(
+          (permission) =>
+            nextCategories.length > 0 &&
+            nextCategories.every((category) =>
+              permission.defaultCategories.includes(category),
+            ),
+        )
+        .map((permission) => permission.id),
+    );
+    let scopeIntersection: Set<string> | null = null;
+    const nextPermissions: string[] = [];
+    for (const entry of source.permissions) {
+      const permission = permissionById.get(entry.id);
+      if (
+        !permission ||
+        !permission.configurable ||
+        nextAutoIds.has(permission.id) ||
+        !nextCategories.length ||
+        !nextCategories.every((category) =>
+          permission.eligibleCategories.includes(category),
+        )
+      ) {
+        continue;
+      }
+      if (scopeIntersection === null) {
+        scopeIntersection = new Set(permission.scopeTypes);
+        nextPermissions.push(permission.id);
+      } else if (
+        permission.scopeTypes.some((type) => scopeIntersection!.has(type))
+      ) {
+        for (const type of scopeIntersection) {
+          if (!permission.scopeTypes.includes(type)) {
+            scopeIntersection.delete(type);
+          }
+        }
+        nextPermissions.push(permission.id);
+      }
+    }
+    const omittedCount = source.permissions.length - nextPermissions.length;
+    const omittedCategories = source.categories.length - nextCategories.length;
+    setDraft({
+      name: (source.name + " (Copy)").slice(0, 100),
+      description: source.description ?? "",
+      categories: nextCategories,
+      permissions: nextPermissions,
+      analystAssignable: source.policy === "analyst",
+      disabled: false,
+    });
+    setMessage("");
+    setTemplateNotice(
+      omittedCount > 0 || omittedCategories > 0
+        ? `Pre-filled from "${source.name}". ${omittedCount > 0 ? `${omittedCount} system-reserved, Default Access, or ineligible permission(s)` : ""}${omittedCount > 0 && omittedCategories > 0 ? " and " : ""}${omittedCategories > 0 ? `${omittedCategories} unmanaged category(ies)` : ""} were omitted.`
+        : `Pre-filled from "${source.name}". Review and customize the details below before creating.`,
+    );
+  }, [item, mode, sourceId, sourceQuery.data, managed, permissions]);
   const [impact, setImpact] = useState<Impact>();
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -585,7 +1075,8 @@ function ProfileForm({
 
   const unavailable = useCallback(
     (permission: Permission) =>
-      !permission.configurable
+      !permission.configurable &&
+      !(item?.kind === "standard" && permission.assignment === "system")
         ? permission.assignment === "system"
           ? "Reserved for system profiles."
           : "Outside your permission authority."
@@ -601,7 +1092,7 @@ function ProfileForm({
                 )
               ? "Choose permissions that share an access scope."
               : undefined,
-    [draft.categories, allowedScopeTypes],
+    [item?.kind, draft.categories, allowedScopeTypes],
   );
 
   const pickerItems = useMemo(
@@ -683,6 +1174,124 @@ function ProfileForm({
       >
         <div className="access-stack">
           {message && <Feedback>{message}</Feedback>}
+          {!item && (
+            <section className="iam-panel iam-section">
+              <fieldset className="access-fieldset">
+                <legend>Creation method</legend>
+                <div className="access-mode-options">
+                  <label
+                    className="access-mode-card"
+                    data-selected={mode === "scratch"}
+                  >
+                    <input
+                      type="radio"
+                      name="profileCreationMode"
+                      value="scratch"
+                      checked={mode === "scratch"}
+                      onChange={() => {
+                        setMode("scratch");
+                        setSourceId("");
+                        setSourceSearch("");
+                        setTemplateNotice("");
+                        setMessage("");
+                        appliedSourceRef.current = "";
+                        setDraft(emptyProfileDraft());
+                      }}
+                    />
+                    <span>
+                      <strong>Create from scratch</strong>
+                      <small>
+                        Start with a blank profile and select categories and
+                        permissions manually.
+                      </small>
+                    </span>
+                  </label>
+                  <label
+                    className="access-mode-card"
+                    data-selected={mode === "existing"}
+                  >
+                    <input
+                      type="radio"
+                      name="profileCreationMode"
+                      value="existing"
+                      checked={mode === "existing"}
+                      onChange={() => {
+                        setMode("existing");
+                        setTemplateNotice("");
+                        setMessage("");
+                      }}
+                    />
+                    <span>
+                      <strong>Create from an existing access profile</strong>
+                      <small>
+                        Copy eligible categories, permissions, and details from
+                        an existing profile.
+                      </small>
+                    </span>
+                  </label>
+                </div>
+              </fieldset>
+              {mode === "existing" && (
+                <div className="access-stack">
+                  {existingProfiles.filter(
+                    (profile) =>
+                      profile.kind === "custom" &&
+                      profile.policy !== "protected",
+                  ).length === 0 ? (
+                    <Feedback tone="info">
+                      No existing institution profiles are available to copy
+                      yet.
+                    </Feedback>
+                  ) : (
+                    <>
+                      {needsSourceSearch && (
+                        <Field
+                          label="Filter existing profiles"
+                          type="search"
+                          value={sourceSearch}
+                          placeholder="Search by profile name…"
+                          onChange={(event) =>
+                            setSourceSearch(event.target.value)
+                          }
+                        />
+                      )}
+                      <label className="field">
+                        <span>Existing access profile</span>
+                        <select
+                          value={sourceId}
+                          onChange={(event) => {
+                            const nextId = event.target.value;
+                            appliedSourceRef.current = "";
+                            setTemplateNotice("");
+                            setSourceId(nextId);
+                            if (!nextId) {
+                              setDraft(emptyProfileDraft());
+                            }
+                          }}
+                        >
+                          <option value="">Choose an access profile…</option>
+                          {sourceOptions.map((profile) => (
+                            <option key={profile.id} value={profile.id}>
+                              {profile.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </>
+                  )}
+                  {sourceId && sourceQuery.isPending && (
+                    <Loading label="Loading selected profile…" />
+                  )}
+                  {sourceId && sourceQuery.error && (
+                    <Feedback>{userError(sourceQuery.error)}</Feedback>
+                  )}
+                  {templateNotice && (
+                    <Feedback tone="info">{templateNotice}</Feedback>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
           <section className="iam-panel iam-section">
             <h2>Profile details</h2>
             <Field
@@ -726,16 +1335,18 @@ function ProfileForm({
                 ))}
               </div>
             </fieldset>
-            <label className="access-choice">
-              <input
-                type="checkbox"
-                checked={draft.analystAssignable}
-                onChange={(event) =>
-                  update({ analystAssignable: event.target.checked })
-                }
-              />
-              Allow authorized IAM Analysts to assign this profile
-            </label>
+            {item?.policy !== "protected" && (
+              <label className="access-choice">
+                <input
+                  type="checkbox"
+                  checked={draft.analystAssignable}
+                  onChange={(event) =>
+                    update({ analystAssignable: event.target.checked })
+                  }
+                />
+                Allow authorized IAM Analysts to assign this profile
+              </label>
+            )}
             {item && (
               <label className="access-choice">
                 <input
@@ -884,7 +1495,7 @@ function ProfileForm({
 export function ProfileEditor() {
   const id = useParams().id;
   const detail = useAccessQuery<ProfileDetail>("/profiles/" + id, Boolean(id));
-  const directory = useAccessQuery<Directory>("/profiles", !id);
+  const directory = useAccessQuery<Directory>("/profiles?kind=custom", !id);
   const permissions = useAccessQuery<Permission[]>("/permissions");
   const managed =
     detail.data?.managedCategories ?? directory.data?.managedCategories ?? [];
@@ -909,6 +1520,8 @@ export function ProfileEditor() {
             item={detail.data}
             permissions={permissions.data}
             managed={managed}
+            existingProfiles={directory.data?.profiles}
+            totalProfiles={directory.data?.count}
           />
         ) : (
           <Feedback>You don’t have permission to edit this profile.</Feedback>
@@ -1059,6 +1672,275 @@ export function DefaultAccessPage() {
             <BaselineForm key={item.category} item={item} />
           </>
         )}
+      </AccessLoad>
+    </div>
+  );
+}
+
+function BoundProfilesList({
+  profiles,
+}: {
+  profiles: NonNullable<Permission["boundProfiles"]>;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  if (!profiles.length) {
+    return <span className="iam-muted">Not bound to any profile</span>;
+  }
+  const visible = expanded ? profiles : profiles.slice(0, 3);
+  return (
+    <div className="access-stack">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Badge variant="numeric">
+          {profiles.length} {profiles.length === 1 ? "profile" : "profiles"}
+        </Badge>
+        {visible.map((profile) => (
+          <Link
+            key={profile.id}
+            to={profilesRoot + "/" + profile.id}
+            className="iam-quiet-link text-xs"
+          >
+            {profile.name}
+            {profile.disabled ? " (Disabled)" : ""}
+          </Link>
+        ))}
+      </div>
+      {profiles.length > 3 && (
+        <button
+          type="button"
+          className="iam-quiet-link w-fit text-xs"
+          onClick={() => setExpanded((current) => !current)}
+        >
+          {expanded ? "Show fewer" : `+${profiles.length - 3} more`}
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function EntitlementsPage() {
+  const isMobile = useMediaQuery("(max-width: 1023px)");
+  const query = useAccessQuery<Permission[]>("/permissions");
+  const [search, setSearch] = useState("");
+  const [moduleFilter, setModuleFilter] = useState("");
+  const [typeFilter, setTypeFilter] = useState("");
+  const [bindingFilter, setBindingFilter] = useState("");
+  const items = useMemo(() => query.data ?? [], [query.data]);
+  const modules = useMemo(
+    () =>
+      [...new Set(items.map((entry) => entry.module))].sort((a, b) =>
+        moduleLabel(a).localeCompare(moduleLabel(b)),
+      ),
+    [items],
+  );
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return items.filter((entry) => {
+      const bound = entry.boundProfiles ?? [];
+      if (moduleFilter && entry.module !== moduleFilter) return false;
+      if (
+        typeFilter === "configurable" &&
+        entry.assignment !== "configurable"
+      ) {
+        return false;
+      }
+      if (typeFilter === "system" && entry.assignment !== "system") {
+        return false;
+      }
+      if (typeFilter === "baseline" && !entry.baseline) return false;
+      if (bindingFilter === "bound" && bound.length === 0) return false;
+      if (bindingFilter === "unbound" && bound.length > 0) return false;
+      if (!q) return true;
+      return (
+        entry.label.toLowerCase().includes(q) ||
+        entry.id.toLowerCase().includes(q) ||
+        entry.description.toLowerCase().includes(q) ||
+        moduleLabel(entry.module).toLowerCase().includes(q) ||
+        bound.some((profile) => profile.name.toLowerCase().includes(q))
+      );
+    });
+  }, [items, search, moduleFilter, typeFilter, bindingFilter]);
+  const configurableCount = items.filter(
+    (entry) => entry.assignment === "configurable",
+  ).length;
+  const boundCount = items.filter(
+    (entry) => (entry.boundProfiles?.length ?? 0) > 0,
+  ).length;
+
+  return (
+    <div className="iam-page">
+      <AccessHeading
+        title="Entitlements"
+        description="Inspect available entitlements, code-level keys, use cases, and the access profiles bound to each."
+        back={{ to: profilesRoot, label: "Access Profiles" }}
+      />
+      <AccessLoad
+        pending={query.isPending}
+        error={query.error}
+        retry={() => void query.refetch()}
+      >
+        <div className="iam-details-grid">
+          <section className="iam-panel iam-section">
+            <span className="iam-muted text-xs uppercase tracking-wider">
+              Available entitlements
+            </span>
+            <strong className="text-2xl tabular-nums">{items.length}</strong>
+            <small className="iam-muted">
+              {configurableCount} configurable ·{" "}
+              {items.length - configurableCount} system-reserved
+            </small>
+          </section>
+          <section className="iam-panel iam-section">
+            <span className="iam-muted text-xs uppercase tracking-wider">
+              Bound to access profiles
+            </span>
+            <strong className="text-2xl tabular-nums">{boundCount}</strong>
+            <small className="iam-muted">
+              {items.length - boundCount} not currently assigned to any visible
+              profile
+            </small>
+          </section>
+        </div>
+        <section className="iam-panel iam-section">
+          <div className="iam-filter-row">
+            <label className="iam-search">
+              <Search size={15} strokeWidth={1.65} aria-hidden="true" />
+              <input
+                type="search"
+                value={search}
+                aria-label="Search entitlements or bound access profiles"
+                placeholder="Search entitlement, code key, use case, or access profile…"
+                onChange={(event) => setSearch(event.target.value)}
+              />
+            </label>
+            <select
+              aria-label="Filter by module"
+              value={moduleFilter}
+              onChange={(event) => setModuleFilter(event.target.value)}
+            >
+              <option value="">All modules</option>
+              {modules.map((mod) => (
+                <option key={mod} value={mod}>
+                  {moduleLabel(mod)}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by assignment type"
+              value={typeFilter}
+              onChange={(event) => setTypeFilter(event.target.value)}
+            >
+              <option value="">All types</option>
+              <option value="configurable">Configurable</option>
+              <option value="system">System-reserved</option>
+              <option value="baseline">Default Access eligible</option>
+            </select>
+            <select
+              aria-label="Filter by profile binding"
+              value={bindingFilter}
+              onChange={(event) => setBindingFilter(event.target.value)}
+            >
+              <option value="">All bindings</option>
+              <option value="bound">Bound to profiles</option>
+              <option value="unbound">Unbound</option>
+            </select>
+          </div>
+          {filtered.length ? (
+            !isMobile ? (
+              <div
+                className="access-table-wrap"
+                role="region"
+                aria-label="Entitlements catalogue"
+                tabIndex={0}
+              >
+                <table className="access-table">
+                  <caption className="sr-only">
+                    Available entitlements and bound access profiles
+                  </caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Entitlement</th>
+                      <th scope="col">Code name</th>
+                      <th scope="col">Use case</th>
+                      <th scope="col">Bound access profiles</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filtered.map((entry) => (
+                      <tr key={entry.id}>
+                        <th scope="row">
+                          <div>{entry.label}</div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <Badge variant="neutral">
+                              {moduleLabel(entry.module)}
+                            </Badge>
+                            {entry.assignment === "system" ? (
+                              <Badge variant="warning">System-reserved</Badge>
+                            ) : (
+                              <Badge variant="status">Configurable</Badge>
+                            )}
+                            {entry.baseline && (
+                              <Badge variant="info">Default eligible</Badge>
+                            )}
+                          </div>
+                        </th>
+                        <td>
+                          <code className="font-mono text-xs">{entry.id}</code>
+                        </td>
+                        <td>
+                          <div>{entry.description}</div>
+                          <small>
+                            Categories: {categoryText(entry.eligibleCategories)}{" "}
+                            · Scopes: {entry.scopeTypes.join(", ")}
+                          </small>
+                        </td>
+                        <td>
+                          <BoundProfilesList
+                            profiles={entry.boundProfiles ?? []}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <ul className="iam-mobile-list" aria-label="Entitlements">
+                {filtered.map((entry) => (
+                  <li key={entry.id} className="access-mobile-card">
+                    <div className="access-mobile-card-head">
+                      <div className="min-w-0">
+                        <strong>{entry.label}</strong>
+                        <div>
+                          <code className="font-mono text-xs">{entry.id}</code>
+                        </div>
+                      </div>
+                      {entry.assignment === "system" ? (
+                        <Badge variant="warning">System-reserved</Badge>
+                      ) : (
+                        <Badge variant="status">Configurable</Badge>
+                      )}
+                    </div>
+                    <p>{entry.description}</p>
+                    <div className="access-mobile-card-meta">
+                      <span>{moduleLabel(entry.module)}</span>
+                      <span>{categoryText(entry.eligibleCategories)}</span>
+                      <span>Scopes: {entry.scopeTypes.join(", ")}</span>
+                    </div>
+                    <BoundProfilesList profiles={entry.boundProfiles ?? []} />
+                  </li>
+                ))}
+              </ul>
+            )
+          ) : (
+            <div className="iam-empty-panel">
+              <h3>No matching entitlements</h3>
+              <p>
+                Adjust your search term or clear the filters to view all
+                available entitlements.
+              </p>
+            </div>
+          )}
+        </section>
       </AccessLoad>
     </div>
   );

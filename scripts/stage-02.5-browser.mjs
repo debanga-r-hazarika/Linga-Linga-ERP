@@ -70,6 +70,11 @@ async function widths(page) {
 
 try {
   await mkdir(output, { recursive: true });
+  await query(
+    `insert into iam_organizational_unit(name,code,short_name,unit_type,applicable_categories,created_by,updated_by)
+    values ('Review programme','REV-PROG','Review','programme',array['student']::identity_category[],$1,$1)`,
+    [ids.get("admin")],
+  );
   await serveWeb(server);
   await app.listen(4196, "127.0.0.1");
   const admin = await login("admin");
@@ -164,12 +169,12 @@ try {
   await widths(page);
   for (const name of [
     "Overview",
-    "User Management",
-    "Bulk Operations",
+    "Central Directory",
+    "Bulk Management",
     "Access Profiles",
     "Access Assignments",
     "User Access",
-    "Activity History",
+    "Audit Logs",
   ])
     assert.equal(await nav(page, name).count(), 1);
 
@@ -289,8 +294,8 @@ try {
   await screenshot(page, "07-permission-recipients");
 
   step = "activity listing, details, dark appearance";
-  await nav(page, "Activity History").click();
-  const activity = page.getByRole("table", { name: "IAM activity" });
+  await nav(page, "Audit Logs").click();
+  const activity = page.getByRole("table", { name: "Audit logs" });
   await activity.waitFor();
   await screenshot(page, "08-activity");
   await axe(page, "activity listing");
@@ -340,7 +345,14 @@ try {
     for (let i = 0; i < count; i++)
       book
         .getWorksheet("Input")
-        .addRow(["New learner " + i, name + "-" + i, "", samePassword]);
+        .addRow([
+          "New learner " + i,
+          name + "-" + i,
+          "",
+          samePassword,
+          "REV-PROG",
+          "2026",
+        ]);
     await dialog.locator('input[type="file"]').setInputFiles({
       name: name + ".xlsx",
       mimeType:
@@ -351,7 +363,7 @@ try {
     await heading(page, "Review Records").waitFor();
     return new URL(page.url()).pathname.split("/").at(-1);
   }
-  await nav(page, "Bulk Operations").click();
+  await nav(page, "Bulk Management").click();
   await button(page, "Start New Operation").waitFor();
   await screenshot(page, "15-bulk-operations");
   const completed = await reviewWorkbook("shared-check", 2);
@@ -374,9 +386,9 @@ try {
   );
   assert.equal(completedEvidence.succeeded, 2);
 
-  await nav(page, "Bulk Operations").click();
+  await nav(page, "Bulk Management").click();
   const ready = await reviewWorkbook("ready-delete", 1);
-  await nav(page, "Bulk Operations").click();
+  await nav(page, "Bulk Management").click();
   await page
     .getByRole("row")
     .filter({ has: page.locator('a[href="/iam/bulk/' + completed + '"]') })

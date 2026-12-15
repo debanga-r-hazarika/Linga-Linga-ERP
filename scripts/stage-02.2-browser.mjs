@@ -136,6 +136,16 @@ try {
       (case when substring(id from 4)::int % 11=0 then 'deactivated' when substring(id from 4)::int%7=0 then 'suspended' else 'active' end)::account_lifecycle,
       'fixture',false from auth_user where id like 'ui-%';`);
 
+  const {
+    rows: [office],
+  } = await query(
+    `
+    insert into iam_organizational_unit(name,code,short_name,unit_type,applicable_categories,created_by,updated_by)
+    values ('Browser office','BROWSER-OFFICE','Browser','administrative_department',array['staff']::identity_category[],$1,$1)
+    returning id`,
+    [fixture.ids.get("admin")],
+  );
+
   step = "browser sign-in and directory";
   await app.listen(4185, "127.0.0.1");
   browser = await chromium.launch({ channel: "msedge", headless: true });
@@ -163,9 +173,9 @@ try {
   await heading(page, "My Workspace");
   await page
     .getByRole("navigation", { name: "Main navigation" })
-    .getByRole("link", { name: "User Management" })
+    .getByRole("link", { name: "Central Directory" })
     .click();
-  await heading(page, "User Management");
+  await heading(page, "Central Directory");
   await page.getByText("37 users", { exact: true }).waitFor();
   await screenshot(page, "directory-desktop");
   await checkAxe(page, "Desktop directory");
@@ -201,7 +211,7 @@ try {
   await page.getByRole("radio", { name: /^dark$/i }).check();
   await page
     .getByRole("navigation", { name: "Main navigation" })
-    .getByRole("link", { name: "User Management" })
+    .getByRole("link", { name: "Central Directory" })
     .click();
   await page.getByText("37 users", { exact: true }).waitFor();
   await screenshot(page, "directory-dark");
@@ -213,14 +223,17 @@ try {
   await page.getByRole("radio", { name: /^light$/i }).check();
   await page
     .getByRole("navigation", { name: "Main navigation" })
-    .getByRole("link", { name: "User Management" })
+    .getByRole("link", { name: "Central Directory" })
     .click();
 
   step = "create and password confirmation";
   await page.getByRole("link", { name: "Create User", exact: true }).click();
   await heading(page, "Create User");
   await page.getByLabel("Full name", { exact: true }).fill("Mira Caldwell");
-  await page.getByLabel("Institutional ID", { exact: true }).fill("UNI-07128");
+  await page.getByLabel("Full name", { exact: true }).press("Tab");
+  await page
+    .getByRole("combobox", { name: /Organizational affiliation/ })
+    .selectOption(office.id);
   await page.getByLabel("Username", { exact: true }).waitFor();
   await page.waitForFunction(
     () =>
@@ -235,7 +248,9 @@ try {
   await responsive(page, "Create User");
   await screenshot(page, "create-user");
   await checkAxe(page, "Create User");
-  await page.getByRole("button", { name: "Create User", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Review onboarding", exact: true })
+    .click();
   await page
     .getByText("Enter the same password again.", { exact: true })
     .waitFor();
@@ -257,6 +272,9 @@ try {
   await page
     .getByLabel("Confirm temporary password", { exact: true })
     .fill(temporary);
+  await page
+    .getByRole("button", { name: "Review onboarding", exact: true })
+    .click();
   await page.getByRole("button", { name: "Create User", exact: true }).click();
   await heading(page, "Mira Caldwell");
   await page
@@ -332,15 +350,15 @@ try {
   step = "mobile directory and detail";
   await page.setViewportSize({ width: 390, height: 844 });
   await page
-    .getByRole("link", { name: "User Management", exact: true })
+    .getByRole("link", { name: "Central Directory", exact: true })
     .click();
-  await heading(page, "User Management");
+  await heading(page, "Central Directory");
   await page.getByText("38 users", { exact: true }).waitFor();
   await screenshot(page, "directory-mobile");
   await checkAxe(page, "Mobile directory");
   await page.getByRole("button", { name: "Open navigation" }).click();
   const navigation = page.getByRole("dialog", { name: "Navigation" });
-  await navigation.getByRole("link", { name: "User Management" }).waitFor();
+  await navigation.getByRole("link", { name: "Central Directory" }).waitFor();
   await page.keyboard.press("Escape");
   await page
     .getByRole("searchbox", { name: "Search users" })
@@ -378,7 +396,7 @@ try {
       .click();
     await heading(page, "Mira Caldwell Rao");
     await page
-      .getByRole("link", { name: "User Management", exact: true })
+      .getByRole("link", { name: "Central Directory", exact: true })
       .last()
       .click();
     await page
@@ -393,7 +411,7 @@ try {
     toDetails.push(performance.now() - start);
     start = performance.now();
     await page
-      .getByRole("link", { name: "User Management", exact: true })
+      .getByRole("link", { name: "Central Directory", exact: true })
       .last()
       .click();
     await page
@@ -434,7 +452,7 @@ try {
   assert.equal(
     await ordinaryPage
       .getByRole("navigation", { name: "Main navigation" })
-      .getByRole("link", { name: "User Management" })
+      .getByRole("link", { name: "Central Directory" })
       .count(),
     0,
   );
@@ -442,7 +460,7 @@ try {
   await ordinaryPage.getByRole("alert").waitFor();
   assert.ok(
     !(await ordinaryPage.locator("body").textContent()).includes(
-      "Mira Caldwell Rao · UNI-",
+      "Mira Caldwell Rao · STF/",
     ),
   );
   await ordinary.close();

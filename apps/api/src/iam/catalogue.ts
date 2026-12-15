@@ -208,6 +208,25 @@ export const entitlementCatalogue = {
     "Manage Temporary Access",
     "Manage authorized temporary delegations.",
   ),
+  "iam.identity.view": iam(
+    "identity",
+    "view",
+    "View Identity Records",
+    "Read standard institutional identity fields for authorized categories.",
+    "configurable",
+  ),
+  "iam.identity-sensitive.view": iam(
+    "identity-sensitive",
+    "view",
+    "View Sensitive Identity Fields",
+    "Read private personal and contact fields for authorized categories.",
+  ),
+  "iam.identity-sensitive.edit": iam(
+    "identity-sensitive",
+    "edit",
+    "Edit Sensitive Identity Fields",
+    "Change private personal and contact fields for authorized categories.",
+  ),
   "iam.user-access.view": iam(
     "user-access",
     "view",
@@ -221,6 +240,12 @@ export const entitlementCatalogue = {
     "Bulk Onboard",
     "Create users through authorized batch operations.",
   ),
+  "iam.bulk.monitor": iam(
+    "bulk",
+    "monitor",
+    "Monitor Institution Batches",
+    "Read operation progress within granted account and operation scope.",
+  ),
   "iam.bulk.manage": iam(
     "bulk",
     "manage",
@@ -232,6 +257,50 @@ export const entitlementCatalogue = {
     "run",
     "Export Users",
     "Export only authorized records and fields.",
+  ),
+  "iam.university-id.view": iam(
+    "university-id",
+    "view",
+    "View University ID Conventions",
+    "Read authorized University ID conventions.",
+    "configurable",
+  ),
+  "iam.university-id.manage": iam(
+    "university-id",
+    "manage",
+    "Manage University ID Conventions",
+    "Configure University ID conventions.",
+  ),
+  "iam.organization.view": iam(
+    "organization",
+    "view",
+    "View Organizational Structure",
+    "Read institutional organizational records.",
+    "configurable",
+  ),
+  "iam.identity-attributes.manage": iam(
+    "identity-attributes",
+    "manage",
+    "Configure Identity Attributes",
+    "Manage governed custom identity fields.",
+  ),
+  "iam.identity-relationships.manage": iam(
+    "identity-relationships",
+    "manage",
+    "Manage Institutional Relationships",
+    "Maintain authorized parent, guardian and reporting records.",
+  ),
+  "iam.affiliation.manage": iam(
+    "affiliation",
+    "manage",
+    "Manage Identity Affiliations",
+    "Add or end affiliations for authorized identity categories.",
+  ),
+  "iam.organization.manage": iam(
+    "organization",
+    "manage",
+    "Manage Organizational Structure",
+    "Manage institutional organizational records.",
   ),
   "iam.history.view": iam(
     "history",
@@ -249,6 +318,9 @@ export const registry: ReadonlyMap<string, Entitlement> = new Map(
 
 type SystemProfile = Omit<ProfileDefinition, "revision" | "retiredAt">;
 const viewer = [
+  "iam.identity.view",
+  "iam.university-id.view",
+  "iam.organization.view",
   "iam.overview.view",
   "iam.directory.view",
   "iam.profile.view",
@@ -256,6 +328,9 @@ const viewer = [
   "iam.history.view",
 ] satisfies BuiltinEntitlement[];
 const analyst = [
+  "iam.identity.view",
+  "iam.university-id.view",
+  "iam.organization.view",
   "iam.overview.view",
   "iam.directory.view",
   "iam.profile.view",
@@ -353,16 +428,18 @@ export function validateProfile(
   if (system) {
     if (
       profile.kind !== system.kind ||
-      profile.policy !== system.policy ||
-      !sameMembers(profile.eligibleCategories, system.eligibleCategories) ||
-      (system.kind === "baseline"
-        ? !requiredBaselinePermissions.every((id) =>
+      (system.policy === "protected"
+        ? profile.policy !== "protected"
+        : !["manager", "analyst", "default_only"].includes(profile.policy) ||
+          (system.kind === "baseline" && profile.policy !== system.policy)) ||
+      (system.kind === "baseline" &&
+        (!sameMembers(profile.eligibleCategories, system.eligibleCategories) ||
+          !requiredBaselinePermissions.every((id) =>
             profile.entitlementIds.includes(id),
           ) ||
           !profile.entitlementIds.every((id) =>
             supportsDefaultAccess(catalogue.get(id)),
-          )
-        : !sameMembers(profile.entitlementIds, system.entitlementIds))
+          )))
     )
       return false;
   } else if (

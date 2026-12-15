@@ -1,12 +1,35 @@
 import { useIdentity } from "../../auth";
 import { useQueryClient } from "@tanstack/react-query";
-import { Clock, Plus, Search, ShieldCheck, UserRound } from "lucide-react";
+import {
+  ArrowLeft,
+  Clock,
+  Download,
+  Plus,
+  Search,
+  ShieldCheck,
+  SlidersHorizontal,
+  UserRound,
+  X,
+} from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router";
-import type { IdentityCategory, ResourceScope } from "@great/shared";
+import type {
+  AccessSimulationResult,
+  AssignmentLandscapeItem,
+  IdentityCategory,
+  ResourceScope,
+} from "@great/shared";
 import { Button, Dialog, Feedback, Field } from "../../components/ui";
-import { categoryLabels, useDirectory, userError, userHref } from "../api";
+import {
+  categoryLabels,
+  iamRequest,
+  useDirectory,
+  userError,
+  userHref,
+} from "../api";
 import { AccessStatusPill } from "../components";
+import { ChartCard, DiffMetricStrip, DonutSummary } from "../charts";
+import { WorkflowSteps } from "../workspace-components";
 import {
   accessRequest,
   type AccountAccess,
@@ -18,7 +41,12 @@ import {
   temporaryRoot,
   useAccessQuery,
 } from "./api";
-import { AccessHeading, AccessLoad, IncludedPermissions } from "./components";
+import {
+  AccessHeading,
+  AccessLoad,
+  IncludedPermissions,
+  PageControl,
+} from "./components";
 
 type Selection = {
   accountId: string;
@@ -69,7 +97,7 @@ function PersonPicker({
         <span className="sr-only">Find a user</span>
         <input
           type="search"
-          placeholder="Find a user by name, username or ID"
+          placeholder="Find a user by name, username, ID, or email"
           value={term}
           maxLength={120}
           onChange={(event) => setTerm(event.target.value)}
@@ -136,6 +164,8 @@ function AssignmentDialog({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
+  const [simResult, setSimResult] = useState<AccessSimulationResult>();
+  const [simPending, setSimPending] = useState(false);
   const client = useQueryClient();
   const profile = opener.data?.find((item) => item.id === profileId);
   const currentScope =
@@ -151,7 +181,7 @@ function AssignmentDialog({
       ? account.roles.find((item) => item.id === action.roleId)
       : undefined;
 
-  function check(event: FormEvent<HTMLFormElement>) {
+  async function check(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
     if (!profile || (!profile.self && !profile.institutional)) {
@@ -191,6 +221,24 @@ function AssignmentDialog({
       startsAt: start ? new Date(start).toISOString() : undefined,
       expiresAt: end ? new Date(end).toISOString() : undefined,
     });
+    if (userId) {
+      setSimPending(true);
+      try {
+        const sim = await iamRequest<AccessSimulationResult>(
+          client,
+          "/iam/user-access/simulate",
+          {
+            method: "POST",
+            body: { userId, mode: "grant", profileId: profile.id, scope },
+          },
+        );
+        setSimResult(sim);
+      } catch {
+        setSimResult(undefined);
+      } finally {
+        setSimPending(false);
+      }
+    }
   }
 
   async function submit() {
@@ -254,6 +302,34 @@ function AssignmentDialog({
           ? account.name + " · " + account.reference
           : "Supporting " + account.name + (holder ? " · " + holder.name : "")}
       </p>
+      <WorkflowSteps
+        steps={[
+          { label: "1. Identity", state: userId ? "done" : "current" },
+          {
+            label: "2. Eligible Profiles",
+            state: profile ? "done" : userId ? "current" : "pending",
+          },
+          {
+            label: "3. Scope",
+            state: review ? "done" : profile ? "current" : "pending",
+          },
+          {
+            label: "4. Validity",
+            state: review ? "done" : profile ? "current" : "pending",
+          },
+          {
+            label: "5. Impact Review",
+            state: review ? "current" : "pending",
+          },
+          {
+            label: "6. Confirm",
+            state:
+              review && (!review.profile.ultra || confirm)
+                ? "current"
+                : "pending",
+          },
+        ]}
+      />
       {error && <Feedback>{error}</Feedback>}
       {review ? (
         <div className="access-stack">
@@ -281,6 +357,33 @@ function AssignmentDialog({
               </dd>
             </div>
           </dl>
+          {simPending && (
+            <p className="iam-muted">Calculating effective impact…</p>
+          )}
+          {simResult && (
+            <div className="iam-subpanel">
+              <strong>Projected effective access delta</strong>
+              <DiffMetricStrip
+                items={[
+                  {
+                    label: "Gained",
+                    value: simResult.gained.length,
+                    tone: "gain",
+                  },
+                  {
+                    label: "Retained",
+                    value: simResult.retained.length,
+                    tone: "neutral",
+                  },
+                  {
+                    label: "Lost",
+                    value: simResult.lost.length,
+                    tone: simResult.lost.length ? "loss" : "neutral",
+                  },
+                ]}
+              />
+            </div>
+          )}
           {review.profile.ultra && (
             <label className="access-choice">
               <input
@@ -311,7 +414,7 @@ function AssignmentDialog({
           </div>
         </div>
       ) : (
-        <form className="access-stack" onSubmit={check}>
+        <form className="access-stack" onSubmit={(event) => void check(event)}>
           {action.mode === "assistant" && !action.target && (
             <PersonPicker
               choose={(person) => {
@@ -537,6 +640,534 @@ function AccountDialog({
   );
 }
 
+function AssignmentLandscape({
+  onSelectUser,
+}: {
+  onSelectUser: (person: Selection) => void;
+}) {
+  const client = useQueryClient();
+  const [search, setSearch] = useState("");
+  const [term, setTerm] = useState("");
+  const [category, setCategory] = useState("");
+  const [sourceType, setSourceType] = useState("");
+  const [status, setStatus] = useState("");
+  const [scopeType, setScopeType] = useState("");
+  const [page, setPage] = useState(1);
+  const [exporting, setExporting] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [revoking, setRevoking] = useState<AssignmentLandscapeItem>();
+  const [confirmUltra, setConfirmUltra] = useState(false);
+  const [revokeError, setRevokeError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const t = setTimeout(() => setTerm(search.trim()), 150);
+    return () => clearTimeout(t);
+  }, [search]);
+
+  const queryParams = new URLSearchParams({
+    page: String(page),
+    pageSize: "25",
+    ...(term ? { search: term } : {}),
+    ...(category ? { category } : {}),
+    ...(sourceType ? { sourceType } : {}),
+    ...(status ? { status } : {}),
+    ...(scopeType ? { scopeType } : {}),
+  });
+
+  const landscape = useAccessQuery<{
+    items: AssignmentLandscapeItem[];
+    count: number;
+    page: number;
+    pageSize: number;
+  }>("/assignments?" + queryParams);
+
+  const items = landscape.data?.items ?? [];
+
+  async function exportLandscape() {
+    setExporting(true);
+    try {
+      const response = await fetch(
+        "/api/iam/access/assignments/export?" + queryParams,
+        { method: "POST", credentials: "include" },
+      );
+      if (!response.ok) throw new Error("Unable to export assignments.");
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "iam-access-assignments.xlsx";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  async function confirmRevoke() {
+    if (!revoking || busy) return;
+    setBusy(true);
+    setRevokeError("");
+    try {
+      await accessRequest(client, "/assignments/" + revoking.id + "/revoke", {
+        method: "POST",
+        body: { confirmed: confirmUltra },
+      });
+      await Promise.all([refreshAccess(client), landscape.refetch()]);
+      setRevoking(undefined);
+      setConfirmUltra(false);
+    } catch (err) {
+      setRevokeError(userError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const activeCount = items.filter((i) => i.status === "Active").length;
+  const scheduledCount = items.filter((i) => i.status === "Scheduled").length;
+  const expiredCount = items.filter((i) => i.status === "Expired").length;
+  const revokedOrInactive =
+    items.length - activeCount - scheduledCount - expiredCount;
+
+  return (
+    <section
+      className="iam-panel iam-section"
+      aria-label="Assignment landscape"
+    >
+      <div className="iam-panel-heading">
+        <div>
+          <h2>Institutional assignment landscape</h2>
+          <p className="iam-muted">
+            Monitor direct grants, assistant delegations, and temporary access
+            across active, scheduled, expired, and revoked states.
+          </p>
+        </div>
+        <Button disabled={exporting} onClick={() => void exportLandscape()}>
+          <Download size={15} strokeWidth={1.65} aria-hidden="true" />
+          <span>
+            {exporting ? "Preparing Excel…" : "Export assignments Excel"}
+          </span>
+        </Button>
+      </div>
+
+      {landscape.data && (
+        <div className="iam-split-grid">
+          <ChartCard
+            title="Current page status breakdown"
+            subtitle="Click a status chip or filter below"
+          >
+            <DonutSummary
+              centerLabel="Matching"
+              centerValue={landscape.data.count}
+              segments={[
+                {
+                  id: "active",
+                  label: "Active",
+                  value: activeCount,
+                  tone: "ok",
+                  onSelect: () => {
+                    setStatus(status === "active" ? "" : "active");
+                    setPage(1);
+                  },
+                },
+                {
+                  id: "scheduled",
+                  label: "Scheduled",
+                  value: scheduledCount,
+                  tone: "c2",
+                  onSelect: () => {
+                    setStatus(status === "scheduled" ? "" : "scheduled");
+                    setPage(1);
+                  },
+                },
+                {
+                  id: "expired",
+                  label: "Expired",
+                  value: expiredCount,
+                  tone: "warn",
+                  onSelect: () => {
+                    setStatus(status === "expired" ? "" : "expired");
+                    setPage(1);
+                  },
+                },
+                {
+                  id: "revoked",
+                  label: "Revoked / Inactive",
+                  value: revokedOrInactive,
+                  tone: "danger",
+                  onSelect: () => {
+                    setStatus(status === "revoked" ? "" : "revoked");
+                    setPage(1);
+                  },
+                },
+              ]}
+            />
+          </ChartCard>
+          <ChartCard
+            title="Assignment source distribution"
+            subtitle="Direct grants vs assistant & temporary delegation"
+          >
+            <DonutSummary
+              centerLabel="On page"
+              centerValue={items.length}
+              segments={[
+                {
+                  id: "direct",
+                  label: "Direct assignment",
+                  value: items.filter((i) => i.sourceType === "direct").length,
+                  tone: "c1",
+                  onSelect: () => {
+                    setSourceType(sourceType === "direct" ? "" : "direct");
+                    setPage(1);
+                  },
+                },
+                {
+                  id: "assistant",
+                  label: "Assistant",
+                  value: items.filter((i) => i.sourceType === "assistant")
+                    .length,
+                  tone: "c3",
+                  onSelect: () => {
+                    setSourceType(
+                      sourceType === "assistant" ? "" : "assistant",
+                    );
+                    setPage(1);
+                  },
+                },
+                {
+                  id: "temporary",
+                  label: "Temporary",
+                  value: items.filter((i) => i.sourceType === "temporary")
+                    .length,
+                  tone: "c4",
+                  onSelect: () => {
+                    setSourceType(
+                      sourceType === "temporary" ? "" : "temporary",
+                    );
+                    setPage(1);
+                  },
+                },
+              ]}
+            />
+          </ChartCard>
+        </div>
+      )}
+
+      {(() => {
+        const activeFilterCount = [
+          category,
+          sourceType,
+          status,
+          scopeType,
+        ].filter(Boolean).length;
+        return (
+          <>
+            <div className="iam-toolbar iam-toolbar-directory org-toolbar">
+              <label className="iam-search">
+                <Search size={15} strokeWidth={1.75} aria-hidden="true" />
+                <span className="sr-only">Search assignments</span>
+                <input
+                  type="search"
+                  placeholder="Search user, ID, email, or profile name"
+                  maxLength={120}
+                  value={search}
+                  onChange={(event) => {
+                    setSearch(event.target.value);
+                    setPage(1);
+                  }}
+                />
+              </label>
+              <div className="iam-toolbar-end">
+                <Button
+                  type="button"
+                  className={
+                    filtersOpen || activeFilterCount > 0
+                      ? "iam-filter-toggle is-active"
+                      : "iam-filter-toggle"
+                  }
+                  aria-expanded={filtersOpen}
+                  onClick={() => setFiltersOpen((open) => !open)}
+                >
+                  <SlidersHorizontal size={14} aria-hidden="true" />
+                  <span>Filters</span>
+                  {activeFilterCount > 0 && (
+                    <span className="iam-filter-badge">
+                      {activeFilterCount}
+                    </span>
+                  )}
+                </Button>
+              </div>
+            </div>
+            {filtersOpen && (
+              <section
+                className="iam-sn-filter-panel"
+                aria-label="Filter assignments"
+              >
+                <header className="iam-sn-filter-header">
+                  <div>
+                    <strong>Filter assignments</strong>
+                    <span className="iam-sn-filter-subtitle">
+                      Narrow by identity category, source type, status, or scope
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="iam-close-btn"
+                    aria-label="Close assignment filters"
+                    onClick={() => setFiltersOpen(false)}
+                  >
+                    <X size={16} aria-hidden="true" />
+                  </button>
+                </header>
+                <div className="iam-sn-form iam-audit-filter-body">
+                  <div className="iam-details-grid">
+                    <label className="field">
+                      Identity category
+                      <select
+                        value={category}
+                        onChange={(event) => {
+                          setCategory(event.target.value);
+                          setPage(1);
+                        }}
+                      >
+                        <option value="">All categories</option>
+                        {Object.entries(categoryLabels).map(([k, label]) => (
+                          <option key={k} value={k}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="field">
+                      Source type
+                      <select
+                        value={sourceType}
+                        onChange={(event) => {
+                          setSourceType(event.target.value);
+                          setPage(1);
+                        }}
+                      >
+                        <option value="">All sources</option>
+                        <option value="direct">Direct assignment</option>
+                        <option value="assistant">
+                          Assistant relationship
+                        </option>
+                        <option value="temporary">Temporary delegation</option>
+                      </select>
+                    </label>
+                    <label className="field">
+                      Status
+                      <select
+                        value={status}
+                        onChange={(event) => {
+                          setStatus(event.target.value);
+                          setPage(1);
+                        }}
+                      >
+                        <option value="">All statuses</option>
+                        <option value="active">Active</option>
+                        <option value="scheduled">Scheduled</option>
+                        <option value="expired">Expired</option>
+                        <option value="revoked">Revoked</option>
+                      </select>
+                    </label>
+                    <label className="field">
+                      Scope type
+                      <select
+                        value={scopeType}
+                        onChange={(event) => {
+                          setScopeType(event.target.value);
+                          setPage(1);
+                        }}
+                      >
+                        <option value="">All scopes</option>
+                        <option value="self">Own account</option>
+                        <option value="institution">Institution</option>
+                        <option value="resource">
+                          Organizational / resource
+                        </option>
+                      </select>
+                    </label>
+                  </div>
+                  {(activeFilterCount > 0 || search) && (
+                    <div className="iam-sn-footer">
+                      <span className="iam-sn-limit-note">
+                        {activeFilterCount > 0
+                          ? `${activeFilterCount} active ${activeFilterCount === 1 ? "filter" : "filters"}`
+                          : "Search filter active"}
+                      </span>
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          setSearch("");
+                          setCategory("");
+                          setSourceType("");
+                          setStatus("");
+                          setScopeType("");
+                          setPage(1);
+                        }}
+                      >
+                        Clear filters
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
+          </>
+        );
+      })()}
+
+      <AccessLoad
+        pending={landscape.isPending}
+        error={landscape.error}
+        retry={() => void landscape.refetch()}
+      >
+        {items.length ? (
+          <div className="iam-workspace-scroll">
+            <table className="iam-table">
+              <thead>
+                <tr>
+                  <th>Identity</th>
+                  <th>Access profile</th>
+                  <th>Source</th>
+                  <th>Scope</th>
+                  <th>Validity</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((item) => (
+                  <tr key={item.id}>
+                    <th scope="row">
+                      <button
+                        type="button"
+                        className="iam-quiet-link"
+                        onClick={() =>
+                          onSelectUser({
+                            accountId: item.accountId,
+                            fullName: item.fullName,
+                            institutionalReference: item.institutionalReference,
+                            category: item.category,
+                          })
+                        }
+                      >
+                        {item.fullName}
+                      </button>
+                      <small className="iam-muted">
+                        <code>{item.institutionalReference}</code> ·{" "}
+                        {categoryLabels[item.category]}
+                      </small>
+                    </th>
+                    <td>
+                      <strong>{item.profileName}</strong>
+                      {item.responsibilityName && (
+                        <small className="iam-muted">
+                          Role: {item.responsibilityName}
+                        </small>
+                      )}
+                    </td>
+                    <td className="iam-capitalize">{item.sourceType}</td>
+                    <td>{scopeLabel(item.scope)}</td>
+                    <td>
+                      {dateLabel(item.startsAt)}
+                      {item.expiresAt
+                        ? " → " + dateLabel(item.expiresAt)
+                        : " · Open-ended"}
+                    </td>
+                    <td>
+                      <AccessStatusPill status={item.status} />
+                    </td>
+                    <td>
+                      <div className="iam-row-actions">
+                        <Button
+                          onClick={() =>
+                            onSelectUser({
+                              accountId: item.accountId,
+                              fullName: item.fullName,
+                              institutionalReference:
+                                item.institutionalReference,
+                              category: item.category,
+                            })
+                          }
+                        >
+                          Manage
+                        </Button>
+                        {item.canRevoke && (
+                          <Button
+                            onClick={() => {
+                              setRevokeError("");
+                              setConfirmUltra(false);
+                              setRevoking(item);
+                            }}
+                          >
+                            Revoke
+                          </Button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="iam-muted">No assignments match these filters.</p>
+        )}
+        {landscape.data && (
+          <PageControl
+            page={landscape.data.page}
+            pageSize={landscape.data.pageSize}
+            count={landscape.data.count}
+            onChange={setPage}
+          />
+        )}
+      </AccessLoad>
+
+      {revoking && (
+        <Dialog
+          title={"Revoke " + revoking.profileName}
+          className="iam-dialog"
+          onClose={() => {
+            if (!busy) setRevoking(undefined);
+          }}
+        >
+          <p>
+            Remove <strong>{revoking.profileName}</strong> from{" "}
+            <strong>{revoking.fullName}</strong> (
+            {revoking.institutionalReference})? Any dependent temporary
+            delegations will also end.
+          </p>
+          <label className="access-choice">
+            <input
+              type="checkbox"
+              checked={confirmUltra}
+              onChange={(event) => setConfirmUltra(event.target.checked)}
+            />
+            {revoking.profilePolicy === "protected"
+              ? "I confirm removal of ultra-privileged access."
+              : "I confirm revoking this access assignment."}
+          </label>
+          {revokeError && <Feedback>{revokeError}</Feedback>}
+          <div className="iam-form-actions">
+            <Button disabled={busy} onClick={() => setRevoking(undefined)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              disabled={busy || !confirmUltra}
+              onClick={() => void confirmRevoke()}
+            >
+              Confirm revocation
+            </Button>
+          </div>
+        </Dialog>
+      )}
+    </section>
+  );
+}
+
 export default function AssignmentsPage() {
   const [params, setParams] = useSearchParams();
   const id = params.get("user") ?? "";
@@ -547,10 +1178,12 @@ export default function AssignmentsPage() {
   const account = query.data;
   const identity = useIdentity().data;
   const [action, setAction] = useState<AccountAction>();
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [notice, setNotice] = useState("");
   function choose(person: Selection) {
     setNotice("");
     setAction(undefined);
+    setPickerOpen(false);
     setParams({ user: person.accountId });
   }
   function done(message: string) {
@@ -559,20 +1192,51 @@ export default function AssignmentsPage() {
   }
   return (
     <div className="iam-page">
+      {id && (
+        <button
+          type="button"
+          className="iam-back"
+          onClick={() => {
+            setNotice("");
+            setAction(undefined);
+            setParams({});
+          }}
+        >
+          <ArrowLeft size={15} strokeWidth={1.75} aria-hidden="true" />
+          <span>All assignments</span>
+        </button>
+      )}
       <AccessHeading
         title="Access Assignments"
         description="Assign profiles, manage responsibilities and review when access takes effect."
         actions={
-          <Link className="button button-secondary" to={temporaryRoot}>
-            <Clock size={14.5} strokeWidth={1.65} aria-hidden="true" />
-            <span>My Temporary Access</span>
-          </Link>
+          <div className="bulk-actions">
+            {!id && (
+              <Button variant="primary" onClick={() => setPickerOpen(true)}>
+                <Plus size={15} strokeWidth={1.75} aria-hidden="true" />
+                <span>Assign to User</span>
+              </Button>
+            )}
+            <Link className="button button-secondary" to={temporaryRoot}>
+              <Clock size={14.5} strokeWidth={1.65} aria-hidden="true" />
+              <span>My Temporary Access</span>
+            </Link>
+          </div>
         }
       />
-      <section className="iam-panel iam-section">
-        <h2>Choose a user</h2>
-        <PersonPicker choose={choose} value={id} />
-      </section>
+      {pickerOpen && (
+        <Dialog
+          title="Choose a user"
+          className="iam-dialog"
+          onClose={() => setPickerOpen(false)}
+        >
+          <p className="iam-muted">
+            Search by name, username, institutional ID, or email to inspect or
+            assign access.
+          </p>
+          <PersonPicker choose={choose} value={id} />
+        </Dialog>
+      )}
       {notice && <Feedback tone="success">{notice}</Feedback>}
       {id && (
         <AccessLoad
@@ -896,12 +1560,7 @@ export default function AssignmentsPage() {
           )}
         </AccessLoad>
       )}
-      {!id && (
-        <div className="iam-panel iam-empty">
-          <UserRound size={24} strokeWidth={1.65} aria-hidden="true" />
-          <p>Choose a user to review their current access.</p>
-        </div>
-      )}
+      {!id && <AssignmentLandscape onSelectUser={choose} />}
     </div>
   );
 }

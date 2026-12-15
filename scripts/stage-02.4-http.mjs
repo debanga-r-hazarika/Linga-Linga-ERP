@@ -37,12 +37,23 @@ async function workbook(operation, rows, category, transform) {
   const book = new ExcelJS.Workbook();
   await book.xlsx.load(await template(operation, category));
   const input = book.getWorksheet("Input");
-  rows.forEach((cells) => input.addRow(cells));
+  rows.forEach((cells) =>
+    input.addRow(
+      operation === "create" && category === "student"
+        ? [...cells, "BULK-PROG", "2026"]
+        : cells,
+    ),
+  );
   transform?.(book);
   return Buffer.from(await book.xlsx.writeBuffer()).toString("base64");
 }
 
 try {
+  await query(
+    `insert into iam_organizational_unit(name,code,short_name,unit_type,applicable_categories,created_by,updated_by)
+    values ('Bulk programme','BULK-PROG','Bulk','programme',array['student']::identity_category[],$1,$1)`,
+    [fixture.ids.get("admin")],
+  );
   await app.init();
   const [admin, manager, viewer, analyst] = await Promise.all(
     ["admin", "staff.demo", "executive.demo", "faculty.demo"].map(login),
@@ -80,7 +91,7 @@ try {
   );
   assert.equal(
     checked(await get("/operations", manager), 200).json().operations.length,
-    7,
+    8,
   );
   checked(await post("/export", { selection: { mode: "all" } }, viewer), 403);
   checked(
@@ -112,7 +123,7 @@ try {
   ]);
   assert.equal((await run(sharedPasswordReview)).result.succeeded, 2);
 
-  const reference = "0000012300000000123";
+  let reference = "0000012300000000123";
   const password = randomUUID();
   const source = await workbook(
     "create",
@@ -161,7 +172,10 @@ try {
   assert.equal(listed.headers["cache-control"], "private, no-store");
   assert.ok(!listed.body.includes(password));
   assert.equal(listed.json().items[0].reference, reference);
-  checked(await get("/batches/" + review.id, manager), 404);
+  assert.equal(
+    checked(await get("/batches/" + review.id, manager), 200).json().canControl,
+    false,
+  );
   checked(await confirm(review.id), 400);
   const duplicate = await Promise.all([
     confirm(review.id, { confirmed: true, excludeInvalid: true }),
@@ -179,11 +193,13 @@ try {
   checked(await request("DELETE", path + "/batches/" + review.id, admin), 409);
   const [created] = (
     await query(
-      "select user_id, must_change_password, display_name from institutional_identity where institutional_reference=$1",
-      [reference],
+      "select user_id, must_change_password, display_name, institutional_reference from institutional_identity where display_name=$1",
+      ["विद्या Nair"],
     )
   ).rows;
   assert.equal(created.display_name, "विद्या Nair");
+  reference = created.institutional_reference;
+  assert.match(reference, /^STDNT\/2026\/BULK-PROG\/\d+$/);
   assert.equal(created.must_change_password, true);
 
   step = "delete incomplete batch while preserving completed history";
@@ -589,9 +605,14 @@ try {
       ]),
       { category: "student" },
     );
+    const { rows: generated } = await query(
+      "select institutional_reference from institutional_identity where display_name = any($1::text[])",
+      [createdRefs.map((id) => "Credential Fixture " + id)],
+    );
+    assert.equal(generated.length, count);
     await measure(
       "reset",
-      createdRefs.map((id) => [id, randomUUID()]),
+      generated.map((row) => [row.institutional_reference, randomUUID()]),
     );
     await measure(
       "grant",

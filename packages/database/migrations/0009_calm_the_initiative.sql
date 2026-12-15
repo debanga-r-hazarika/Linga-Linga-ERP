@@ -1,0 +1,1 @@
+ALTER TABLE "institutional_identity" ADD COLUMN "profile" jsonb DEFAULT '{}'::jsonb NOT NULL;

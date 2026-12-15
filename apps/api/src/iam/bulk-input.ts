@@ -7,6 +7,7 @@ import type {
   IdentityCategory,
   ResourceScope,
 } from "@great/shared";
+import { identityProfileFields } from "@great/shared";
 import { categories } from "./catalogue.js";
 import type { IamMutation } from "./authority.js";
 import { maxBulkRows } from "./bulk-workbook.js";
@@ -18,6 +19,7 @@ export const bulkOperations = {
   revoke: ["iam.bulk.manage", "iam.assignment.revoke"],
   reset: ["iam.bulk.manage", "iam.account.reset-password"],
   suspend: ["iam.bulk.manage", "iam.account.suspend"],
+  reactivate: ["iam.bulk.manage", "iam.account.reactivate"],
   deactivate: ["iam.bulk.manage", "iam.account.deactivate"],
 } as const satisfies Record<BulkOperation, readonly [IamMutation, IamMutation]>;
 
@@ -27,6 +29,22 @@ export type BulkInput = {
   category?: IdentityCategory;
   revision?: string;
   baselineRevision?: string;
+  idRuleRevision?: string;
+  idPattern?: string;
+  organizationId?: string;
+  organizationCode?: string;
+  affiliationUnitId?: string;
+  affiliationUnitRevision?: string;
+  affiliationLabel?: string;
+  previousFullName?: string;
+  removalProfileName?: string;
+  resetPassword?: boolean;
+  operationOverrides?: import("./bulk-workbook.js").WorkbookRow["operation"];
+  attributes?: Record<string, import("@great/shared").AttributeValue | null>;
+  attributeCells?: Record<string, string>;
+  profile?: Record<string, string>;
+  attributeRevision?: string;
+  originalYear?: number;
   fullName?: string;
   username?: string;
   profileId?: string;
@@ -47,7 +65,11 @@ export const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 export const rowMessages = {
   cell_type: "Use plain text cells. Enter dates as ISO 8601 timestamps.",
   invalid_reference: "Enter an institutional ID as text.",
+  invalid_attributes:
+    "Review required custom fields, allowed values and import permissions.",
   invalid_name: "Enter a full name with 2–120 characters.",
+  invalid_affiliation:
+    "Choose an authorized active affiliation and original year required by the ID convention.",
   invalid_username: "Enter a username with 3–32 permitted characters.",
   invalid_password:
     "Supply an individual temporary password with 8–256 characters.",
@@ -106,9 +128,64 @@ export function bulkSettings(value: unknown): BulkSettings {
     throw new BadRequestException(
       "Choose an identity category for the new accounts.",
     );
+  const affiliationUnitId = bounded(body.affiliationUnitId, 36);
+  if (
+    affiliationUnitId &&
+    (operation !== "update" || !uuidPattern.test(affiliationUnitId))
+  )
+    throw new BadRequestException("Choose a valid organizational affiliation.");
+  const organizationCode =
+    operation === "create"
+      ? bounded(body.organizationCode, 32)?.toUpperCase()
+      : undefined;
+  const originalYear = operation === "create" ? body.originalYear : undefined;
+  if (
+    originalYear !== undefined &&
+    (typeof originalYear !== "number" ||
+      !Number.isInteger(originalYear) ||
+      originalYear < 1900 ||
+      originalYear > 9999)
+  )
+    throw new BadRequestException(
+      "Enter a valid common enrollment or joining year.",
+    );
+  let commonProfile: Record<string, string> | undefined;
+  if (body.commonProfile !== undefined) {
+    if (operation !== "create" || !category)
+      throw new BadRequestException(
+        "Choose an onboarding category for common identity fields.",
+      );
+    const supported = identityProfileFields(category).institutional;
+    const entries = Object.entries(asObject(body.commonProfile));
+    if (
+      entries.length > 20 ||
+      entries.some(
+        ([key, value]) =>
+          !Object.hasOwn(supported, key) ||
+          supported[key]?.[2] ||
+          typeof value !== "string" ||
+          value.length > 512,
+      )
+    )
+      throw new BadRequestException(
+        "Choose supported common onboarding values.",
+      );
+    commonProfile = Object.fromEntries(
+      entries.filter(
+        (entry): entry is [string, string] =>
+          typeof entry[1] === "string" && entry[1].trim().length > 0,
+      ),
+    );
+  }
   return {
     operation,
     category,
+    organizationCode,
+    originalYear,
+    commonProfile,
+    affiliationUnitId,
+    removeProfileId:
+      operation === "update" ? bounded(body.removeProfileId, 128) : undefined,
     profileId: bounded(body.profileId, 128),
     scope: bounded(body.scope, 256),
     startsAt: bounded(body.startsAt, 50),
@@ -148,7 +225,24 @@ export function selectionValue(value: unknown): BulkSelection {
     status !== "deactivated"
   )
     throw new BadRequestException("Choose a supported account status.");
+  const organizationId = bounded(options.organizationId, 36);
+  if (organizationId && !uuidPattern.test(organizationId))
+    throw new BadRequestException("Choose a valid organizational unit.");
+  const originalYear = options.originalYear;
+  if (
+    originalYear !== undefined &&
+    (typeof originalYear !== "number" ||
+      !Number.isInteger(originalYear) ||
+      originalYear < 1900 ||
+      originalYear > 9999)
+  )
+    throw new BadRequestException("Choose a valid original year.");
   const filters: BulkFilters = {
+    organizationId,
+    originalYear,
+    attributeKey: bounded(options.attributeKey, 48),
+    attributeValue: bounded(options.attributeValue, 512),
+    criteria: bounded(options.criteria, 4096),
     category: categoryValue(options.category),
     status,
     search: bounded(options.search, 120),

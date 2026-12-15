@@ -59,6 +59,9 @@ export type IamMutation =
   | AccountMutation
   | Extract<
       BuiltinEntitlement,
+      | "iam.university-id.manage"
+      | "iam.organization.manage"
+      | "iam.identity-attributes.manage"
       | "iam.account.create"
       | "iam.profile.manage"
       | "iam.assignment.grant"
@@ -85,10 +88,17 @@ type HistoryTarget = {
     "operator_request" | "institutional_change" | "access_review" | "recovery";
   affectedAccounts?: number;
   changes?: {
-    fields?: readonly "fullName"[];
+    fields?: readonly (
+      | "fullName"
+      | "identityProfile"
+      | "organizationalAffiliation"
+      | "customAttributes"
+      | "identityRelationship"
+    )[];
     previousState?: "active" | "suspended" | "deactivated";
     currentState?: "active" | "suspended" | "deactivated";
     linkedToExistingPerson?: boolean;
+    profileFieldsRecorded?: boolean;
     access?: {
       action: string;
       reference?: string;
@@ -221,7 +231,10 @@ export class AuthorizationService {
     );
   }
 
-  async authorizeWrite(request: FastifyRequest, operation: IamMutation) {
+  async authorizeWrite(
+    request: FastifyRequest,
+    operation: IamMutation | "iam.directory.view",
+  ) {
     requireAuthority(
       request.headers.origin && this.origins.includes(request.headers.origin),
     );
@@ -578,11 +591,39 @@ export class AdministrativeAuthority {
     requireAuthority(this.actor.superuser || !target.privileged);
     if (operation === "iam.assignment.grant")
       requireAuthority(target.state === "active");
+    return this.checkAssignmentProfile(target.category, profileId, scope);
+  }
+
+  async assertProvisioningAssignment(
+    category: IdentityCategory,
+    profileId: string,
+    scope: ResourceScope,
+  ) {
+    this.assertCategory("iam.account.create", category);
+    this.assertCategory("iam.assignment.grant", category);
+    this.assertCategory("iam.directory.view", category);
+    const profile = await this.checkAssignmentProfile(
+      category,
+      profileId,
+      scope,
+    );
+    requireAuthority(
+      profile.policy !== "protected" &&
+        !["iam.manager", "iam.analyst"].includes(profile.id),
+    );
+    return profile;
+  }
+
+  async checkAssignmentProfile(
+    category: IdentityCategory,
+    profileId: string,
+    scope: ResourceScope,
+  ) {
     const profile = await this.loadProfile(profileId);
     this.validProfile(profile);
     requireAuthority(
       profile.kind !== "baseline" &&
-        profile.eligibleCategories.includes(target.category),
+        profile.eligibleCategories.includes(category),
     );
     requireAuthority(
       this.actor.superuser ||
@@ -593,7 +634,7 @@ export class AdministrativeAuthority {
             (profile.policy === "manager" &&
               this.actor
                 .iamCategories("iam.profile.manage")
-                .includes(target.category)))),
+                .includes(category)))),
     );
     await this.verifyScope(profile, scope);
     requireAuthority(
@@ -641,13 +682,22 @@ export class AdministrativeAuthority {
     const existing = await this.loadProfile(proposal.id);
     if ((existing?.revision ?? null) !== expectedRevision)
       throw new ConflictException("Access profile changed");
-    requireAuthority(
-      proposal.kind === "custom" && (!existing || existing.kind === "custom"),
-    );
-    requireAuthority(
-      ["manager", "analyst"].includes(proposal.policy) &&
-        (!existing || existing.policy !== "protected"),
-    );
+    if (existing?.kind === "standard") {
+      requireAuthority(this.actor.superuser && proposal.kind === "standard");
+      requireAuthority(
+        existing.policy === "protected"
+          ? proposal.policy === "protected"
+          : ["manager", "analyst"].includes(proposal.policy),
+      );
+    } else {
+      requireAuthority(
+        proposal.kind === "custom" && (!existing || existing.kind === "custom"),
+      );
+      requireAuthority(
+        ["manager", "analyst"].includes(proposal.policy) &&
+          (!existing || existing.policy !== "protected"),
+      );
+    }
     // Validate the underlying definition even when the requested change retires it.
     this.validProfile({ ...proposal, retiredAt: null });
     const eligible = new Set([

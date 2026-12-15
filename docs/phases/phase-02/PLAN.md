@@ -1,6 +1,6 @@
 # Phase 02 — Fusion IAM
 
-The owner accepted Phase 01 and Stages 02.1 through 02.4 for first-revision local development. Fusion IAM visual acceptance is provisional. Stage 02.6 is authorized by the owner for the final IAM revision. Stage 02.5 and the Crimson Chancellor redesign remain subject to owner review.
+The owner accepted Phase 01 and Stages 02.1 through 02.6 for local development. Stage 02.7 (the final Phase 02 experience redesign, Access Intelligence, institutional-scale performance optimization, and closure verification) is now complete and awaiting final Phase 02 owner acceptance.
 
 Fusion IAM serves a university team of two or three IT operators. Each university has its own deployment and database, sized for 10,000 or more students plus staff, faculty, executives and parents. Use the existing NestJS modular monolith, PostgreSQL, Drizzle and Better Auth. Keep academic, finance, HR, admissions and portal decisions with their owning modules. See [AGENDA](../../../AGENDA.md) and [DESIGN](../../../DESIGN.md).
 
@@ -12,7 +12,7 @@ Fusion IAM serves a university team of two or three IT operators. Each universit
 | 02.4 Bulk Operations & Data Management | Deliver scoped bulk onboarding and approved bulk changes and exports with validation previews, row-level outcomes, bounded processing and per-record enforcement. Verify realistic selection and batch workloads. |
 | 02.5 IAM Workspace & Effective Access | Complete the seven destinations and their workflows. Provide authorized User Access and Activity History, including access sources and resource scope. Refine Fusion IAM UI/UX across the workspace and verify responsive, accessible operational journeys. |
 | 02.6 Central Directory, Configuration & Advanced Bulk Management | Implement the owner-authorized institutional directory, organizational master data, configurable University ID conventions and identity attributes, advanced bulk workflows, filtering, Excel operations and shared design foundation. Preserve existing authority and operational evidence. |
-| 02.7 IAM Intelligence & Phase Closure | Complete the remaining IAM redesign, access intelligence, audit, reporting, final optimization and phase closure. Detailed planning awaits its authorization. |
+| 02.7 IAM Intelligence & Phase Closure | Deliver a ground-up Crimson Chancellor UI/UX redesign of all eight Fusion IAM workspaces (Overview, Central Directory, Bulk Management, Access Profiles, Access Assignments, User Access / Access Intelligence, Audit Logs, and Configuration), full interactive Access Intelligence (graph, matrix, reverse investigation, identity/profile comparisons, timeline, non-mutating simulator), performance optimization (`modify8000` and `defaultApply10000` under 400 ms p95), WCAG 2.2 AA verification, and Phase 02 closure. |
 
 ## Foundation decisions
 
@@ -59,6 +59,6 @@ Apply [the design acceptance guidance](../../../DESIGN.md#performance-and-accept
 - Profile and Default Access previews compare the same effective authorization model before and after the draft. Equivalent coverage uses own-account and exact resource scopes or the union of IAM target categories. Potential cross-kind resource overlap is reported as unresolved. Apply recalculates the preview and checks current authority and revision.
 - Activity History reads the existing history under current authorization, with allowlisted detail fields. A Ready or Interrupted batch may be removed if neither successful rows nor linked retries exist. Deletion retains a durable activity event. Shared temporary passwords produce an advisory warning. Use unique temporary passwords and institution-approved secure handling.
 
-### Proposed second-revision Bulk Management backlog
+### Stage 02.7 Access Intelligence, Experience Redesign & Phase Closure
 
-For later owner discussion, consider configurable templates and column mapping, inline validation fixes, field editing and flexible selection, optional unique password generation, multi-profile and scope operations, bulk reactivation, flexible retry and cancellation, configurable export columns, and authorized institution-wide batch monitoring.
+The approved [Stage 02.7 specification](02.7-SPECIFICATION.md) governs the complete Crimson Chancellor redesign of all eight Fusion IAM workspaces, rename of Activity History to Audit Logs, connected Organizational Hierarchy Explorer, Visual University ID Format Designer, adaptive 6-stage Bulk and Assignment builders, central-engine Access Intelligence (graph, matrix, comparison, timeline, simulator), institutional-scale cohort/cache optimizations, and Phase 02 closure. See [the completion report](02.7-COMPLETION.md) for final implementation coverage, benchmark results, accessibility/screenshot evidence, limitations, and acceptance recommendation.

@@ -592,11 +592,42 @@ try {
   assert.ok((await access("impact-10000")).has("account.profile.view"));
   const next = randomUUID().slice(0, 20);
   const password = randomUUID();
+  let studentUnitId = (
+    await query(
+      "select id from iam_organizational_unit where unit_type='programme' and 'student' = any(applicable_categories) and archived_at is null order by id limit 1",
+    )
+  ).rows[0]?.id;
+  if (!studentUnitId) {
+    const institutionId = result(
+      await request("POST", "/api/iam/configuration/organization", admin, {
+        name: "Baseline Institution",
+        code: "UNI",
+        shortName: "UNI",
+        unitType: "institution",
+        applicableCategories: ["student"],
+        description: "Baseline verification institution",
+      }),
+      201,
+    ).id;
+    studentUnitId = result(
+      await request("POST", "/api/iam/configuration/organization", admin, {
+        name: "Bachelor of Computer Applications",
+        code: "BCA",
+        shortName: "BCA",
+        unitType: "programme",
+        parentId: institutionId,
+        applicableCategories: ["student"],
+        description: "Baseline verification programme",
+      }),
+      201,
+    ).id;
+  }
   const onboarded = result(
     await request("POST", "/api/iam/users", admin, {
       fullName: "Baseline Verification",
       category: "student",
-      institutionalReference: "S-" + next,
+      organizationId: studentUnitId,
+      originalYear: 2026,
       username: "base-" + next,
       password,
       confirmPassword: password,

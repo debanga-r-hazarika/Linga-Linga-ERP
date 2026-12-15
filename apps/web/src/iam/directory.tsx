@@ -5,26 +5,38 @@ import {
   ArrowUp,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   Download,
   Ellipsis,
   Plus,
   Search,
+  SlidersHorizontal,
   UsersRound,
 } from "lucide-react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import type {
+  DirectorySummary,
   DirectoryUser,
   AccountStatus,
   BulkSelection,
   IdentityCategory,
   UserAction,
   UserSort,
+  SavedDirectoryView,
 } from "@great/shared";
-import { Avatar, Button, Dialog, Feedback, Loading } from "../components/ui";
+import {
+  Avatar,
+  Button,
+  Dialog,
+  Feedback,
+  Field,
+  Loading,
+} from "../components/ui";
 import { useMediaQuery } from "../lib/use-media-query";
 import { bulkDownload, bulkRoot, useBulkCapabilities } from "./bulk-api";
 import {
   actionLabels,
+  iamRequest,
   categoryLabels,
   categoryTabs,
   statusLabels,
@@ -34,7 +46,10 @@ import {
   userRoot,
   UserRequestError,
 } from "./api";
+import { useIamWorkspace } from "./workspace-components";
+import { advancedKeys, DirectoryFilters, viewKeys } from "./directory-filters";
 import { StatusBadge } from "./components";
+import { ChartCard, DonutSummary, HorizontalBarList } from "./charts";
 import "./bulk.css";
 
 const columns: { title: string; sort?: UserSort }[] = [
@@ -42,20 +57,61 @@ const columns: { title: string; sort?: UserSort }[] = [
   { title: "Institutional ID", sort: "reference" },
   { title: "Username", sort: "username" },
   { title: "Category", sort: "category" },
+  { title: "Affiliation" },
+  { title: "Institutional details" },
   { title: "Status", sort: "status" },
   { title: "Default access" },
   { title: "Actions" },
 ];
 
+function institutionalDetail(row: DirectoryUser) {
+  const parts: string[] = [];
+  if (row.category === "student") {
+    if (row.originalYear) parts.push("Batch " + row.originalYear);
+    if (row.semesterReference) parts.push(row.semesterReference);
+  } else if (row.category === "staff") {
+    if (row.designation) parts.push(row.designation);
+    if (row.joiningDate) parts.push("Joined " + row.joiningDate);
+  } else if (row.category === "faculty") {
+    if (row.designation) parts.push(row.designation);
+    if (row.specialization) parts.push(row.specialization);
+  } else if (row.category === "executive") {
+    if (row.designation) parts.push(row.designation);
+    if (row.appointmentReference) parts.push(row.appointmentReference);
+  } else if (row.category === "parent" && row.wardCount !== undefined) {
+    parts.push(row.wardCount + (row.wardCount === 1 ? " ward" : " wards"));
+  }
+  if (row.institutionalEmail) parts.push(row.institutionalEmail);
+  return parts.length ? parts.join(" · ") : "—";
+}
+
 export default function UserDirectoryPage() {
+  const savedViews = useIamWorkspace<SavedDirectoryView[]>(
+    "users/views",
+    true,
+    30_000,
+  );
+  const views = savedViews.data ?? [];
+  const [viewName, setViewName] = useState("");
+  const [viewBusy, setViewBusy] = useState(false);
+  const [hidden, setHidden] = useState<string[]>([]);
+  const [viewError, setViewError] = useState("");
+  const shown = (column: string) => !hidden.includes(column);
   const isMobile = useMediaQuery("(max-width: 1023px)");
   const [params, setParams] = useSearchParams();
   const field = params.get("search") ?? "";
   const [term, setTerm] = useState(field);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [viewsOpen, setViewsOpen] = useState(false);
   const location = useLocation();
   const returnTo = location.pathname + location.search;
   const navigate = useNavigate();
   const query = useDirectory(params.toString());
+  const summary = useIamWorkspace<DirectorySummary>(
+    "users/summary",
+    true,
+    30_000,
+  );
   const client = useQueryClient();
   const bulk = useBulkCapabilities();
   const [selection, setSelection] = useState<{
@@ -67,6 +123,7 @@ export default function UserDirectoryPage() {
     field,
     params.get("category"),
     params.get("status"),
+    ...advancedKeys.map((filter) => params.get(filter)),
   ]);
   useEffect(() => {
     setSelection((current) =>
@@ -79,9 +136,49 @@ export default function UserDirectoryPage() {
   const filterStatus = params.get("status") ?? "";
   const filters = {
     search: field || undefined,
+    organizationId: params.get("organizationId") || undefined,
+    originalYear: params.get("originalYear")
+      ? Number(params.get("originalYear"))
+      : undefined,
+    attributeKey: params.get("attributeKey") || undefined,
+    attributeValue: params.get("attributeValue") || undefined,
+    criteria: params.get("criteria") || undefined,
     category: filterCategory ?? undefined,
     status: (filterStatus || undefined) as AccountStatus | undefined,
   };
+  async function updateViews(remove = false) {
+    if (viewBusy || !viewName.trim()) return;
+    const name = viewName.trim();
+    setViewBusy(true);
+    setViewError("");
+    try {
+      if (remove) {
+        const view = views.find((item) => item.name === name);
+        if (view)
+          await iamRequest(
+            client,
+            userRoot + "/views/" + encodeURIComponent(view.id),
+            { method: "DELETE" },
+          );
+      } else {
+        await iamRequest(client, userRoot + "/views", {
+          method: "POST",
+          body: {
+            name,
+            query: Array.from(params.entries()).filter(([key]) =>
+              viewKeys.includes(key),
+            ),
+            columns: hidden,
+          },
+        });
+      }
+      await savedViews.refetch();
+    } catch (error) {
+      setViewError(userError(error));
+    } finally {
+      setViewBusy(false);
+    }
+  }
   const selectedUsers: BulkSelection = allMatching
     ? { mode: "filtered", filters, excluded: selected }
     : { mode: "selected", ids: selected };
@@ -89,6 +186,16 @@ export default function UserDirectoryPage() {
     "selected" | "filtered" | "all" | null
   >(null);
   const [exporting, setExporting] = useState(false);
+  const [exportIdentity, setExportIdentity] = useState(false);
+  const [exportSensitive, setExportSensitive] = useState(false);
+  const [exportAffiliations, setExportAffiliations] = useState(false);
+  const [exportColumns, setExportColumns] = useState([
+    "name",
+    "reference",
+    "username",
+    "category",
+    "status",
+  ]);
   const [exportError, setExportError] = useState("");
   const sort = params.get("sort") ?? "name";
   const direction = params.get("direction") ?? "asc";
@@ -109,7 +216,7 @@ export default function UserDirectoryPage() {
         },
         { replace: true },
       );
-    }, 150);
+    }, 80);
     return () => window.clearTimeout(timer);
   }, [field, term, setParams]);
 
@@ -172,6 +279,10 @@ export default function UserDirectoryPage() {
     try {
       await bulkDownload(client, "/export", "iam-user-directory.xlsx", {
         selection: scope,
+        includeIdentityFields: exportIdentity,
+        includeSensitiveFields: exportIdentity && exportSensitive,
+        includeAffiliations: exportIdentity && exportAffiliations,
+        columns: exportColumns,
       });
       setExportMode(null);
     } catch (error) {
@@ -224,7 +335,7 @@ export default function UserDirectoryPage() {
       <header className="iam-header">
         <div>
           <p className="iam-module">Fusion IAM</p>
-          <h1>User Management</h1>
+          <h1>Central Directory</h1>
           <p>Find institutional accounts and manage their access.</p>
         </div>
         <div className="bulk-actions">
@@ -282,6 +393,64 @@ export default function UserDirectoryPage() {
               The Excel file includes full name, institutional ID, username,
               identity category and account status.
             </p>
+            {Boolean(data?.identityProfileCategories.length) && (
+              <label className="bulk-checkbox">
+                <input
+                  type="checkbox"
+                  checked={exportIdentity}
+                  onChange={(event) => setExportIdentity(event.target.checked)}
+                />
+                Include identity and exportable custom fields
+              </label>
+            )}
+            {exportIdentity &&
+              Boolean(data?.sensitiveIdentityEditCategories.length) && (
+                <label className="bulk-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={exportSensitive}
+                    onChange={(event) =>
+                      setExportSensitive(event.target.checked)
+                    }
+                  />
+                  Include authorized sensitive fields
+                </label>
+              )}
+            <fieldset className="field">
+              <legend>Identity columns</legend>
+              {columns
+                .filter((column) => column.sort)
+                .map((column) => (
+                  <label key={column.sort} className="bulk-checkbox">
+                    <input
+                      type="checkbox"
+                      checked={exportColumns.includes(column.sort!)}
+                      onChange={(event) =>
+                        setExportColumns(
+                          event.target.checked
+                            ? [...exportColumns, column.sort!]
+                            : exportColumns.filter(
+                                (key) => key !== column.sort,
+                              ),
+                        )
+                      }
+                    />
+                    {column.title}
+                  </label>
+                ))}
+            </fieldset>
+            {exportIdentity && data?.canFilterOrganization && (
+              <label className="bulk-checkbox">
+                <input
+                  type="checkbox"
+                  checked={exportAffiliations}
+                  onChange={(event) =>
+                    setExportAffiliations(event.target.checked)
+                  }
+                />
+                Include related organizational affiliations
+              </label>
+            )}
             {exportError && <Feedback>{exportError}</Feedback>}
             <div className="bulk-actions bulk-end">
               <Button onClick={() => setExportMode(null)} disabled={exporting}>
@@ -290,7 +459,7 @@ export default function UserDirectoryPage() {
               <Button
                 onClick={() => void exportUsers()}
                 variant="primary"
-                disabled={exporting}
+                disabled={exporting || !exportColumns.length}
               >
                 {exporting ? "Preparing Excel…" : "Download Excel"}
               </Button>
@@ -305,6 +474,110 @@ export default function UserDirectoryPage() {
         aria-label="User directory"
         aria-busy={query.isFetching}
       >
+        {summary.data && (
+          <div
+            className="iam-command-grid iam-section"
+            aria-label="Directory summary"
+          >
+            <ChartCard
+              title="Identity categories"
+              subtitle="Click any category to filter the directory"
+            >
+              <DonutSummary
+                centerLabel="Accounts"
+                centerValue={summary.data.totalAccounts}
+                segments={summary.data.categories.map((item, idx) => ({
+                  id: item.category,
+                  label: categoryLabels[item.category],
+                  value: item.count,
+                  tone: (["c1", "c2", "c3", "c4", "c5"] as const)[idx % 5],
+                  onSelect: () =>
+                    change({
+                      category:
+                        filterCategory === item.category ? "" : item.category,
+                    }),
+                }))}
+              />
+            </ChartCard>
+            <ChartCard
+              title="Account lifecycle & attention"
+              subtitle="Status breakdown and onboarding actions"
+            >
+              <DonutSummary
+                centerLabel="Active"
+                centerValue={summary.data.statuses.active}
+                segments={[
+                  {
+                    id: "active",
+                    label: "Active",
+                    value: summary.data.statuses.active,
+                    tone: "ok",
+                    onSelect: () =>
+                      change({
+                        status: filterStatus === "active" ? "" : "active",
+                      }),
+                  },
+                  {
+                    id: "suspended",
+                    label: "Suspended",
+                    value: summary.data.statuses.suspended,
+                    tone: "warn",
+                    onSelect: () =>
+                      change({
+                        status: filterStatus === "suspended" ? "" : "suspended",
+                      }),
+                  },
+                  {
+                    id: "deactivated",
+                    label: "Deactivated",
+                    value: summary.data.statuses.deactivated,
+                    tone: "danger",
+                    onSelect: () =>
+                      change({
+                        status:
+                          filterStatus === "deactivated" ? "" : "deactivated",
+                      }),
+                  },
+                ]}
+              />
+              <p className="iam-muted">
+                <strong>
+                  {summary.data.attention.pendingPasswordChange.toLocaleString()}{" "}
+                  pending password
+                </strong>{" "}
+                ·{" "}
+                {summary.data.attention.withoutActiveAffiliation.toLocaleString()}{" "}
+                without affiliation
+              </p>
+            </ChartCard>
+            <ChartCard
+              title="Top organizational units"
+              subtitle="Click a unit to filter members"
+              actions={
+                <Link className="iam-quiet-link" to="/iam/configuration">
+                  Hierarchy explorer
+                </Link>
+              }
+            >
+              <HorizontalBarList
+                items={summary.data.organizations.slice(0, 5).map((org) => ({
+                  id: org.unitId,
+                  label: org.name,
+                  sublabel: org.code,
+                  value: org.count,
+                  onSelect: () =>
+                    change({
+                      organizationId:
+                        params.get("organizationId") === org.unitId
+                          ? ""
+                          : org.unitId,
+                    }),
+                }))}
+                emptyLabel="No organizational affiliations recorded yet."
+              />
+            </ChartCard>
+          </div>
+        )}
         <nav className="iam-category-tabs" aria-label="User categories">
           <button
             type="button"
@@ -324,118 +597,300 @@ export default function UserDirectoryPage() {
             </button>
           ))}
         </nav>
-        <div className="iam-toolbar">
+        <div className="iam-toolbar iam-toolbar-directory">
           <label className="iam-search">
             <Search size={15} strokeWidth={1.75} aria-hidden="true" />
             <span className="sr-only">Search users</span>
             <input
               type="search"
-              placeholder="Search name, username or institutional ID"
+              placeholder="Search name, username, ID, or email"
               maxLength={120}
               value={term}
               onChange={(event) => setTerm(event.target.value)}
             />
           </label>
-          <label className="iam-select">
-            <span className="sr-only">Account status</span>
-            <select
-              aria-label="Account status"
-              value={filterStatus}
-              onChange={(event) => change({ status: event.target.value })}
-            >
-              <option value="">All statuses</option>
-              {Object.entries(statusLabels).map(([status, label]) => (
-                <option key={status} value={status}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="iam-select iam-mobile-sort">
-            <span className="sr-only">Sort users</span>
-            <select
-              aria-label="Sort users"
-              value={sort + ":" + direction}
-              onChange={(event) => {
-                const [sort, direction] = event.target.value.split(":");
-                change({ sort: sort!, direction: direction! });
-              }}
-            >
-              {columns
-                .filter((column) => column.sort)
-                .flatMap((column) => [
-                  <option
-                    key={column.sort + ":asc"}
-                    value={column.sort + ":asc"}
-                  >
-                    {column.title} ↑
-                  </option>,
-                  <option
-                    key={column.sort + ":desc"}
-                    value={column.sort + ":desc"}
-                  >
-                    {column.title} ↓
-                  </option>,
-                ])}
-            </select>
-          </label>
-          {Boolean(field || filterStatus || filterCategory) && (
-            <button
-              type="button"
-              className="iam-quiet-link"
-              onClick={() => {
-                setTerm("");
-                change({ search: "", status: "", category: "" });
-              }}
-            >
-              Reset filters
-            </button>
-          )}
+          <div className="iam-toolbar-end">
+            <label className="iam-select iam-mobile-sort">
+              <span className="sr-only">Sort users</span>
+              <select
+                aria-label="Sort users"
+                value={sort + ":" + direction}
+                onChange={(event) => {
+                  const [sort, direction] = event.target.value.split(":");
+                  change({ sort: sort!, direction: direction! });
+                }}
+              >
+                {columns
+                  .filter((column) => column.sort)
+                  .flatMap((column) => [
+                    <option
+                      key={column.sort + ":asc"}
+                      value={column.sort + ":asc"}
+                    >
+                      {column.title} ↑
+                    </option>,
+                    <option
+                      key={column.sort + ":desc"}
+                      value={column.sort + ":desc"}
+                    >
+                      {column.title} ↓
+                    </option>,
+                  ])}
+              </select>
+            </label>
+            {(() => {
+              let criteriaCount = 0;
+              try {
+                const parsed = JSON.parse(params.get("criteria") ?? "[]");
+                if (Array.isArray(parsed)) {
+                  criteriaCount = parsed.reduce(
+                    (sum, g) =>
+                      sum +
+                      (Array.isArray(g?.conditions) ? g.conditions.length : 0),
+                    0,
+                  );
+                }
+              } catch {
+                criteriaCount = 0;
+              }
+              const activeCount =
+                criteriaCount +
+                (filterStatus ? 1 : 0) +
+                (params.get("organizationId") ? 1 : 0) +
+                (params.get("originalYear") ? 1 : 0) +
+                (params.get("attributeKey") ? 1 : 0);
+              return (
+                <Button
+                  type="button"
+                  className={
+                    filtersOpen || activeCount > 0
+                      ? "iam-filter-toggle is-active"
+                      : "iam-filter-toggle"
+                  }
+                  aria-expanded={filtersOpen}
+                  onClick={() => setFiltersOpen((open) => !open)}
+                >
+                  <SlidersHorizontal size={14} aria-hidden="true" />
+                  <span>Advanced filters</span>
+                  {activeCount > 0 && (
+                    <span className="iam-filter-badge">{activeCount}</span>
+                  )}
+                </Button>
+              );
+            })()}
+          </div>
         </div>
-
         {data && (
-          <div className="iam-result-line" aria-live="polite">
-            <span>
-              {data.count.toLocaleString()}{" "}
-              {data.count === 1 ? "user" : "users"}
-              {query.isFetching ? " · Updating…" : ""}
-            </span>
-            {selectedCount > 0 && (
-              <span className="bulk-actions iam-selection-bar">
-                {allMatching
-                  ? `All matching users selected${selected.length ? ` (${selected.length} excluded)` : ""}`
-                  : `${selectedCount} selected across pages · ${selectedIds.length} on this page`}
-                {canBulk && (
-                  <Button
-                    onClick={() =>
-                      navigate(bulkRoot, {
-                        state: { selection: selectedUsers, returnTo },
-                      })
-                    }
+          <DirectoryFilters
+            key={JSON.stringify(advancedKeys.map((key) => params.get(key)))}
+            open={filtersOpen}
+            onClose={() => setFiltersOpen(false)}
+            data={data}
+            filters={filters}
+            apply={change}
+          />
+        )}
+        {(() => {
+          const chips: { key: string; label: string; clear: () => void }[] = [];
+          if (field)
+            chips.push({
+              key: "search",
+              label: `Search: ${field}`,
+              clear: () => {
+                setTerm("");
+                change({ search: "" });
+              },
+            });
+          if (filterCategory)
+            chips.push({
+              key: "category",
+              label: `Category: ${categoryLabels[filterCategory] ?? filterCategory}`,
+              clear: () => change({ category: "" }),
+            });
+          if (filterStatus)
+            chips.push({
+              key: "status",
+              label: `Status: ${statusLabels[filterStatus as AccountStatus] ?? filterStatus}`,
+              clear: () => change({ status: "" }),
+            });
+          if (params.get("organizationId"))
+            chips.push({
+              key: "organizationId",
+              label: "Organizational filter active",
+              clear: () => change({ organizationId: "" }),
+            });
+          if (params.get("originalYear"))
+            chips.push({
+              key: "originalYear",
+              label: `Batch year: ${params.get("originalYear")}`,
+              clear: () => change({ originalYear: "" }),
+            });
+          if (params.get("attributeKey"))
+            chips.push({
+              key: "attribute",
+              label: `Attribute: ${params.get("attributeKey")}=${params.get("attributeValue") ?? ""}`,
+              clear: () => change({ attributeKey: "", attributeValue: "" }),
+            });
+          if (params.get("criteria"))
+            chips.push({
+              key: "criteria",
+              label: "Condition builder filter active",
+              clear: () => change({ criteria: "" }),
+            });
+          return chips.length ? (
+            <div className="iam-filter-chips" aria-label="Active filters">
+              {chips.map((chip) => (
+                <span key={chip.key} className="iam-filter-chip">
+                  <span>{chip.label}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${chip.label}`}
+                    onClick={chip.clear}
                   >
-                    Bulk Actions
-                  </Button>
-                )}
-                {data.count > pageSize &&
-                  !allMatching &&
-                  (canBulk || bulk.data?.exportDirectory) && (
-                    <button
-                      className="iam-quiet-link"
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null;
+        })()}
+
+        <div className="iam-directory-meta-row">
+          <button
+            type="button"
+            className="iam-views-trigger"
+            aria-expanded={viewsOpen}
+            onClick={() => setViewsOpen((open) => !open)}
+          >
+            {viewsOpen ? (
+              <ChevronDown size={14} aria-hidden="true" />
+            ) : (
+              <ChevronRight size={14} aria-hidden="true" />
+            )}
+            <span>Views and columns</span>
+          </button>
+          {data && (
+            <div className="iam-directory-meta-right" aria-live="polite">
+              {selectedCount > 0 && (
+                <span className="bulk-actions iam-selection-bar">
+                  {allMatching
+                    ? `All matching users selected${selected.length ? ` (${selected.length} excluded)` : ""}`
+                    : `${selectedCount} selected across pages · ${selectedIds.length} on this page`}
+                  {canBulk && (
+                    <Button
                       onClick={() =>
-                        setSelection({ filter: key, ids: [], all: true })
+                        navigate(bulkRoot, {
+                          state: { selection: selectedUsers, returnTo },
+                        })
                       }
                     >
-                      Select all {data.count.toLocaleString()} matching users
-                    </button>
+                      Bulk Actions
+                    </Button>
                   )}
-                <button
-                  className="iam-quiet-link"
-                  onClick={() => setSelection({ filter: key, ids: [] })}
-                >
-                  Clear
-                </button>
+                  {data.count > pageSize &&
+                    !allMatching &&
+                    (canBulk || bulk.data?.exportDirectory) && (
+                      <button
+                        className="iam-quiet-link"
+                        onClick={() =>
+                          setSelection({ filter: key, ids: [], all: true })
+                        }
+                      >
+                        Select all {data.count.toLocaleString()} matching users
+                      </button>
+                    )}
+                  <button
+                    className="iam-quiet-link"
+                    onClick={() => setSelection({ filter: key, ids: [] })}
+                  >
+                    Clear
+                  </button>
+                </span>
+              )}
+              <span className="iam-result-count">
+                {data.count.toLocaleString()}{" "}
+                {data.count === 1 ? "user" : "users"}
+                {query.isFetching ? " · Updating…" : ""}
               </span>
-            )}
+            </div>
+          )}
+        </div>
+        {viewsOpen && (
+          <div className="iam-sn-filter-panel">
+            <div className="iam-sn-form">
+              <div className="iam-details-grid">
+                <div className="form-stack">
+                  <label className="field">
+                    Saved views
+                    <select
+                      value=""
+                      onChange={(event) => {
+                        const saved = views.find(
+                          (view) => view.name === event.target.value,
+                        );
+                        if (!saved) return;
+                        setViewName(saved.name);
+                        setHidden(saved.columns);
+                        setParams(
+                          new URLSearchParams(
+                            saved.query.filter(([key]) =>
+                              viewKeys.includes(key),
+                            ),
+                          ),
+                        );
+                      }}
+                    >
+                      <option value="">Load a saved view</option>
+                      {views.map((view) => (
+                        <option key={view.name}>{view.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <Field
+                    label="View name"
+                    maxLength={60}
+                    value={viewName}
+                    onChange={(event) => setViewName(event.target.value)}
+                  />
+                  <div className="bulk-actions">
+                    <Button
+                      onClick={() => void updateViews()}
+                      disabled={!viewName.trim() || viewBusy}
+                    >
+                      Save current view
+                    </Button>
+                    <Button
+                      onClick={() => void updateViews(true)}
+                      disabled={
+                        !views.some((view) => view.name === viewName.trim())
+                      }
+                    >
+                      Delete saved view
+                    </Button>
+                  </div>
+                  {viewError && <Feedback>{viewError}</Feedback>}
+                </div>
+                <fieldset className="field">
+                  <legend>Visible columns</legend>
+                  {columns.slice(1, -1).map(({ title }) => (
+                    <label key={title} className="access-choice">
+                      <input
+                        type="checkbox"
+                        checked={shown(title)}
+                        onChange={(event) =>
+                          setHidden(
+                            event.target.checked
+                              ? hidden.filter((item) => item !== title)
+                              : [...hidden, title],
+                          )
+                        }
+                      />
+                      {title}
+                    </label>
+                  ))}
+                </fieldset>
+              </div>
+            </div>
           </div>
         )}
         {query.isPending && <Loading label="Loading users…" />}
@@ -443,7 +898,7 @@ export default function UserDirectoryPage() {
           <div className="iam-empty">
             <Feedback>
               {denied
-                ? "You don’t have access to User Management."
+                ? "You don’t have access to Central Directory."
                 : userError(query.error)}
             </Feedback>
             {!denied && (
@@ -462,11 +917,22 @@ export default function UserDirectoryPage() {
                 ? "Try a different search or clear the filters."
                 : "Accounts will appear here once they’re available to you."}
             </p>
-            {Boolean(field || filterStatus || filterCategory || page > 1) && (
+            {Boolean(
+              field ||
+              filterStatus ||
+              filterCategory ||
+              advancedKeys.some((key) => params.get(key)) ||
+              page > 1,
+            ) && (
               <Button
                 onClick={() => {
                   setTerm("");
-                  change({ search: "", status: "", category: "" });
+                  change({
+                    search: "",
+                    status: "",
+                    category: "",
+                    ...Object.fromEntries(advancedKeys.map((key) => [key, ""])),
+                  });
                 }}
               >
                 Clear filters
@@ -504,51 +970,54 @@ export default function UserDirectoryPage() {
                           }
                         />
                       </th>
-                      {columns.map((column) => (
-                        <th
-                          key={column.title}
-                          scope="col"
-                          aria-sort={
-                            column.sort === sort
-                              ? direction === "asc"
-                                ? "ascending"
-                                : "descending"
-                              : undefined
-                          }
-                        >
-                          {column.sort ? (
-                            <button
-                              onClick={() =>
-                                change({
-                                  sort: column.sort!,
-                                  direction:
-                                    sort === column.sort && direction === "asc"
-                                      ? "desc"
-                                      : "asc",
-                                })
-                              }
-                            >
-                              {column.title}
-                              {column.sort === sort &&
-                                (direction === "asc" ? (
-                                  <ArrowUp
-                                    size={13}
-                                    strokeWidth={1.75}
-                                    aria-hidden="true"
-                                  />
-                                ) : (
-                                  <ArrowDown
-                                    size={13}
-                                    strokeWidth={1.75}
-                                    aria-hidden="true"
-                                  />
-                                ))}
-                            </button>
-                          ) : (
-                            column.title
-                          )}
-                        </th>
-                      ))}
+                      {columns
+                        .filter(({ title }) => shown(title))
+                        .map((column) => (
+                          <th
+                            key={column.title}
+                            scope="col"
+                            aria-sort={
+                              column.sort === sort
+                                ? direction === "asc"
+                                  ? "ascending"
+                                  : "descending"
+                                : undefined
+                            }
+                          >
+                            {column.sort ? (
+                              <button
+                                onClick={() =>
+                                  change({
+                                    sort: column.sort!,
+                                    direction:
+                                      sort === column.sort &&
+                                      direction === "asc"
+                                        ? "desc"
+                                        : "asc",
+                                  })
+                                }
+                              >
+                                {column.title}
+                                {column.sort === sort &&
+                                  (direction === "asc" ? (
+                                    <ArrowUp
+                                      size={13}
+                                      strokeWidth={1.75}
+                                      aria-hidden="true"
+                                    />
+                                  ) : (
+                                    <ArrowDown
+                                      size={13}
+                                      strokeWidth={1.75}
+                                      aria-hidden="true"
+                                    />
+                                  ))}
+                              </button>
+                            ) : (
+                              column.title
+                            )}
+                          </th>
+                        ))}
                     </tr>
                   </thead>
                   <tbody>
@@ -577,15 +1046,35 @@ export default function UserDirectoryPage() {
                             <span>{row.fullName}</span>
                           </Link>
                         </th>
-                        <td className="iam-identifier">
-                          {row.institutionalReference}
-                        </td>
-                        <td className="iam-identifier">{row.username}</td>
-                        <td>{categoryLabels[row.category]}</td>
-                        <td>
-                          <StatusBadge status={row.status} />
-                        </td>
-                        <td className="iam-muted">{row.defaultAccess}</td>
+                        {shown("Institutional ID") && (
+                          <td className="iam-identifier">
+                            {row.institutionalReference}
+                          </td>
+                        )}
+                        {shown("Username") && (
+                          <td className="iam-identifier">{row.username}</td>
+                        )}
+                        {shown("Category") && (
+                          <td>{categoryLabels[row.category]}</td>
+                        )}
+                        {shown("Affiliation") && (
+                          <td className="iam-muted">
+                            {row.affiliation ?? "—"}
+                          </td>
+                        )}
+                        {shown("Institutional details") && (
+                          <td className="iam-muted">
+                            {institutionalDetail(row)}
+                          </td>
+                        )}
+                        {shown("Status") && (
+                          <td>
+                            <StatusBadge status={row.status} />
+                          </td>
+                        )}
+                        {shown("Default access") && (
+                          <td className="iam-muted">{row.defaultAccess}</td>
+                        )}
                         <td>{recordActions(row)}</td>
                       </tr>
                     ))}
@@ -614,14 +1103,30 @@ export default function UserDirectoryPage() {
                           {row.fullName}
                         </Link>
                         <p>
-                          {row.institutionalReference} · {row.username}
+                          {[
+                            shown("Institutional ID")
+                              ? row.institutionalReference
+                              : null,
+                            shown("Username") ? row.username : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
                         </p>
                       </div>
                       {recordActions(row)}
                     </div>
                     <div className="iam-mobile-meta">
-                      <span>{categoryLabels[row.category]}</span>
-                      <StatusBadge status={row.status} />
+                      {shown("Category") && (
+                        <span>{categoryLabels[row.category]}</span>
+                      )}
+                      {shown("Affiliation") && row.affiliation && (
+                        <span>{row.affiliation}</span>
+                      )}
+                      {shown("Institutional details") &&
+                        institutionalDetail(row) !== "—" && (
+                          <span>{institutionalDetail(row)}</span>
+                        )}
+                      {shown("Status") && <StatusBadge status={row.status} />}
                     </div>
                   </li>
                 ))}

@@ -24,6 +24,13 @@ export type Permission = {
   baseline: boolean;
   required: boolean;
   defaultCategories: IdentityCategory[];
+  boundProfiles?: {
+    id: string;
+    name: string;
+    kind: "custom" | "standard" | "baseline";
+    policy: "manager" | "analyst" | "protected" | "default_only";
+    disabled: boolean;
+  }[];
 };
 export type ProfileDraft = {
   name: string;
@@ -66,6 +73,7 @@ export type Directory = {
   pageSize: number;
   count: number;
   canManage: boolean;
+  canManageStandard?: boolean;
   canViewDefaults: boolean;
   editableDefaultCategories: IdentityCategory[];
   managedCategories: IdentityCategory[];

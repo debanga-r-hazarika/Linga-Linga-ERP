@@ -111,16 +111,12 @@ export async function reviewEffectiveDelta(
     sql`select statement_timestamp()::text as at`,
   );
   const at = sql`${clock!.at}::timestamptz`;
-  let cursor: string | undefined;
-  for (;;) {
-    const { rows } = await tx.execute<{ id: string }>(sql`
-      select candidate.id from (${candidates}) candidate
-      ${cursor === undefined ? sql`` : sql`where candidate.id > ${cursor}`}
-      order by candidate.id limit ${accessCohortSize}
-    `);
-    if (!rows.length) break;
-    const ids = rows.map((row) => row.id);
-    cursor = ids.at(-1)!;
+  const { rows: candidateRows } = await tx.execute<{ id: string }>(sql`
+    select distinct candidate.id from (${candidates}) candidate order by candidate.id
+  `);
+  const allIds = candidateRows.map((row) => row.id);
+  for (let offset = 0; offset < allIds.length; offset += accessCohortSize) {
+    const ids = allIds.slice(offset, offset + accessCohortSize);
     const page = sql`select jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb) as id`;
     const { before, after } = await compareAccountPage(
       tx,
@@ -190,7 +186,6 @@ export async function reviewEffectiveDelta(
       if (unresolved) counts.unresolved++;
       if (!gained && !lost && !unresolved) counts.retained++;
     }
-    if (rows.length < accessCohortSize) break;
   }
   return { ...counts, fingerprint: fingerprint.digest("hex") };
 }

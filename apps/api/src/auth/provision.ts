@@ -6,6 +6,7 @@ import {
   protectedAuthority,
   session,
   user,
+  universityIdHistory,
   type createDatabase,
   type DatabaseTransaction,
 } from "@great/database";
@@ -80,10 +81,21 @@ export async function grantDevelopmentSuperuser(
       .innerJoin(user, eq(identity.userId, user.id))
       .where(eq(user.username, "admin"))
       .for("update", { of: identity });
+    const [mapping] =
+      candidate && candidate.reference !== "DEV-admin"
+        ? await tx
+            .select()
+            .from(universityIdHistory)
+            .where(eq(universityIdHistory.accountId, candidate.accountId))
+        : [];
     if (
       !candidate?.synthetic ||
       !candidate.initial ||
-      candidate.reference !== "DEV-admin"
+      (candidate.reference !== "DEV-admin" &&
+        !(
+          mapping?.previousId === "DEV-admin" &&
+          mapping.universityId === candidate.reference
+        ))
     )
       throw new Error(
         "The synthetic development administrator must already exist",

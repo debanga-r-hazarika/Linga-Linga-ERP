@@ -8,6 +8,7 @@ import {
   HttpCode,
   Inject,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -44,6 +45,7 @@ const batchStatus = [
   "completed",
   "completed_with_errors",
   "interrupted",
+  "canceled",
 ];
 const rowStatus = ["ready", "invalid", "skipped", "succeeded", "failed"];
 const text = { type: "string" };
@@ -69,8 +71,11 @@ const batchSchema = {
     failed: integer,
     protectedChange: { type: "boolean" },
     credentialInputRequired: { type: "boolean" },
+    usesCredentials: { type: "boolean" },
     retryOf: text,
     canDelete: { type: "boolean" },
+    canControl: { type: "boolean" },
+    generatedCredentialsAvailable: { type: "boolean" },
   },
 };
 const rowSchema = {
@@ -135,11 +140,30 @@ export class BulkController {
       properties: {
         operations: { type: "array", items: operation },
         exportDirectory: { type: "boolean" },
+        institutionMonitoring: { type: "boolean" },
       },
     },
   })
   operations(@Req() request: FastifyRequest) {
     return this.service.capabilities(request);
+  }
+
+  @Get("presets")
+  @Header("Cache-Control", "private, no-store")
+  presets(@Req() request: FastifyRequest) {
+    return this.service.presets(request);
+  }
+
+  @Post("presets")
+  @Header("Cache-Control", "private, no-store")
+  savePreset(@Req() request: FastifyRequest, @Body() payload: unknown) {
+    return this.service.savePreset(request, payload);
+  }
+
+  @Delete("presets/:id")
+  @HttpCode(204)
+  deletePreset(@Req() request: FastifyRequest, @Param("id") id: string) {
+    return this.service.deletePreset(request, id);
   }
 
   @Get("template")
@@ -159,9 +183,25 @@ export class BulkController {
     const settings = bulkSettings(query);
     return attachment(
       reply,
-      await this.service.downloadTemplate(request, settings),
+      await this.service.downloadTemplate(
+        request,
+        settings,
+        queryFields(query).fields,
+        queryFields(query).includeReset === "true",
+        queryFields(query).includeOverrides === "true",
+      ),
       "iam-" + settings.operation + "-template.xlsx",
     );
+  }
+
+  @Post("inspect-workbook")
+  @HttpCode(200)
+  @Header("Cache-Control", "private, no-store")
+  @ApiOperation({
+    summary: "Inspect safe workbook column headings for import mapping",
+  })
+  inspect(@Req() request: FastifyRequest, @Body() body: unknown) {
+    return this.service.inspectWorkbook(request, body);
   }
 
   @Post("preview")
@@ -202,7 +242,11 @@ export class BulkController {
     schema: {
       type: "object",
       required: ["selection"],
-      properties: { selection },
+      properties: {
+        selection,
+        includeIdentityFields: { type: "boolean" },
+        includeSensitiveFields: { type: "boolean" },
+      },
     },
   })
   @ApiOkResponse({
@@ -218,6 +262,13 @@ export class BulkController {
       await this.service.selectedResetTemplate(request, body),
       "iam-reset-template.xlsx",
     );
+  }
+
+  @Get("summary")
+  @Header("Cache-Control", "private, no-store")
+  @ApiOperation({ summary: "Read authorized bulk dashboard summary metrics" })
+  summary(@Req() request: FastifyRequest, @Query("scope") scope?: string) {
+    return this.service.dashboardSummary(request, scope);
   }
 
   @Get("batches")
@@ -263,6 +314,53 @@ export class BulkController {
     return this.service.rows(request, id, queryFields(query));
   }
 
+  @Get("batches/:id/impact")
+  @Header("Cache-Control", "private, no-store")
+  @ApiOperation({
+    summary:
+      "List paginated per-record change and impact summaries for a batch",
+  })
+  batchImpact(
+    @Req() request: FastifyRequest,
+    @Param("id") id: string,
+    @Query("page") page?: string,
+  ) {
+    return this.service.batchImpact(request, id, page);
+  }
+
+  @Patch("batches/:id/rows/:number")
+  @Header("Cache-Control", "private, no-store")
+  @ApiOperation({
+    summary: "Exclude or restore a ready record prior to batch execution",
+  })
+  toggleRowExclusion(
+    @Req() request: FastifyRequest,
+    @Param("id") id: string,
+    @Param("number") number: string,
+    @Body() body: unknown,
+  ) {
+    const obj = asObject(body);
+    return this.service.toggleRowExclusion(
+      request,
+      id,
+      Number(number),
+      obj.excluded === true,
+    );
+  }
+
+  @Get("batches/:id/rows/:number/impact")
+  @Header("Cache-Control", "private, no-store")
+  @ApiOperation({
+    summary: "Review the authorized effective access impact for one row",
+  })
+  rowImpact(
+    @Req() request: FastifyRequest,
+    @Param("id") id: string,
+    @Param("number") number: string,
+  ) {
+    return this.service.rowImpact(request, id, Number(number));
+  }
+
   @Post("batches/:id/confirm")
   @HttpCode(202)
   @ApiAcceptedResponse({ schema: batchSchema })
@@ -289,6 +387,46 @@ export class BulkController {
     return this.service.confirm(request, id, body);
   }
 
+  @Post("batches/:id/credentials")
+  @HttpCode(200)
+  @ApiOperation({
+    summary: "Deliver generated credentials once to the authorized batch owner",
+  })
+  async credentials(
+    @Req() request: FastifyRequest,
+    @Param("id") id: string,
+    @Body() body: unknown,
+    @Res() reply: FastifyReply,
+  ) {
+    const content = await this.service.deliverCredentials(request, id, body);
+    return reply
+      .header("Cache-Control", "private, no-store")
+      .header("X-Content-Type-Options", "nosniff")
+      .header(
+        "Content-Disposition",
+        'attachment; filename="temporary-credentials.txt"',
+      )
+      .type("text/plain; charset=utf-8")
+      .send(content);
+  }
+
+  @Post("batches/:id/report")
+  @HttpCode(200)
+  @ApiOperation({
+    summary: "Export authorized batch metadata and sanitized results",
+  })
+  async report(
+    @Req() request: FastifyRequest,
+    @Param("id") id: string,
+    @Res() reply: FastifyReply,
+  ) {
+    return attachment(
+      reply,
+      await this.service.exportBatch(request, id),
+      "iam-batch-report.xlsx",
+    );
+  }
+
   @Get("batches/:id/errors")
   @ApiOperation({ summary: "Download sanitized Excel record errors" })
   @ApiOkResponse({
@@ -304,6 +442,31 @@ export class BulkController {
       await this.service.errorReport(request, id),
       "iam-record-errors.xlsx",
     );
+  }
+
+  @Post("batches/:id/cancel")
+  @HttpCode(200)
+  @ApiOkResponse({ schema: batchSchema })
+  @Header("Cache-Control", "private, no-store")
+  @ApiOperation({ summary: "Stop processing after the current committed row" })
+  cancel(
+    @Req() request: FastifyRequest,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    return this.service.cancel(request, id, body);
+  }
+
+  @Post("batches/:id/correct")
+  @ApiCreatedResponse({ schema: batchSchema })
+  @Header("Cache-Control", "private, no-store")
+  @ApiOperation({ summary: "Validate corrected input in a linked review" })
+  correct(
+    @Req() request: FastifyRequest,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    return this.service.correct(request, id, body);
   }
 
   @Post("batches/:id/retry")

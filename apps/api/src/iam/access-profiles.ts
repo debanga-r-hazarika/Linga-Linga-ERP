@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { createHash, randomUUID } from "node:crypto";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import {
   accessAssignment,
   accessProfile,
@@ -25,6 +25,7 @@ import type { FastifyRequest } from "fastify";
 import { AuthorizationService } from "./authority.js";
 import { reviewEffectiveDelta } from "./profile-impact.js";
 import { type EffectiveAccess, scopeResolver } from "./access.js";
+import { writeWorkbookReport } from "./bulk-workbook.js";
 import {
   baselineId,
   categories,
@@ -104,21 +105,61 @@ export class AccessProfilesService {
 
   async permissions(request: FastifyRequest) {
     const actor = await this.auth.authorize(request, "iam.profile.view");
-    const defaults = await this.db
-      .select({
-        category: defaultAccess.category,
-        entitlementId: profileEntitlement.entitlementId,
-      })
-      .from(defaultAccess)
-      .innerJoin(
-        profileEntitlement,
-        eq(defaultAccess.baselineProfileId, profileEntitlement.profileId),
-      );
+    const [defaults, bound] = await Promise.all([
+      this.db
+        .select({
+          category: defaultAccess.category,
+          entitlementId: profileEntitlement.entitlementId,
+        })
+        .from(defaultAccess)
+        .innerJoin(
+          profileEntitlement,
+          eq(defaultAccess.baselineProfileId, profileEntitlement.profileId),
+        ),
+      this.db
+        .select({
+          entitlementId: profileEntitlement.entitlementId,
+          id: accessProfile.id,
+          name: accessProfile.name,
+          kind: accessProfile.kind,
+          policy: accessProfile.policy,
+          disabled: sql<boolean>`${accessProfile.retiredAt} is not null`,
+        })
+        .from(profileEntitlement)
+        .innerJoin(
+          accessProfile,
+          eq(profileEntitlement.profileId, accessProfile.id),
+        )
+        .where(this.visibility(actor))
+        .orderBy(asc(sql`lower(${accessProfile.name})`), asc(accessProfile.id)),
+    ]);
+    const boundByEntitlement = new Map<
+      string,
+      {
+        id: string;
+        name: string;
+        kind: ProfileDefinition["kind"];
+        policy: ProfileDefinition["policy"];
+        disabled: boolean;
+      }[]
+    >();
+    for (const row of bound) {
+      const list = boundByEntitlement.get(row.entitlementId) ?? [];
+      list.push({
+        id: row.id,
+        name: row.name,
+        kind: row.kind,
+        policy: row.policy,
+        disabled: Boolean(row.disabled),
+      });
+      boundByEntitlement.set(row.entitlementId, list);
+    }
     return this.catalogue(actor).map((entry) => ({
       ...entry,
       defaultCategories: defaults
         .filter((row) => row.entitlementId === entry.id)
         .map((row) => row.category),
+      boundProfiles: boundByEntitlement.get(entry.id) ?? [],
     }));
   }
 
@@ -167,6 +208,7 @@ export class AccessProfilesService {
       page,
       pageSize,
       canManage: actor.has("iam.profile.manage"),
+      canManageStandard: actor.superuser,
       canViewDefaults: actor.has("iam.default.view"),
       editableDefaultCategories: editableDefaultCategories(actor),
       managedCategories: actor.iamCategories("iam.profile.manage"),
@@ -238,11 +280,12 @@ export class AccessProfilesService {
       editableDefaultCategories: editableDefaultCategories(actor),
       managedCategories: actor.iamCategories("iam.profile.manage"),
       canManage:
-        profile.kind === "custom" &&
-        profile.policy !== "protected" &&
-        profile.eligibleCategories.every((category) =>
-          actor.iamCategories("iam.profile.manage").includes(category),
-        ),
+        (profile.kind === "custom" &&
+          profile.policy !== "protected" &&
+          profile.eligibleCategories.every((category) =>
+            actor.iamCategories("iam.profile.manage").includes(category),
+          )) ||
+        (actor.superuser && profile.kind === "standard"),
     };
   }
 
@@ -250,12 +293,22 @@ export class AccessProfilesService {
     id: string,
     revision: string | null,
     input: ProfileInput,
+    existing?: ProfileDefinition,
+    isSuperuser = false,
   ): ProfileDefinition {
+    const isStandardEdit = Boolean(
+      isSuperuser && existing?.kind === "standard",
+    );
     const name = input.name.trim();
     if (!name) throw new BadRequestException("Enter a profile name.");
+    const normalizedName = name.replace(/\s+/g, " ");
+    const sameSystemName =
+      isStandardEdit &&
+      normalizedName.toLowerCase() === existing!.name.toLowerCase();
     if (
+      !sameSystemName &&
       /^(iam (manager|analyst|viewer)|(staff|faculty|executive|student|parent) base access|superuser)$/i.test(
-        name.replace(/\s+/g, " "),
+        normalizedName,
       )
     )
       throw new BadRequestException(
@@ -298,7 +351,7 @@ export class AccessProfilesService {
         const entry = this.auth.config.entitlements.get(id);
         return (
           !entry ||
-          entry.assignment !== "configurable" ||
+          (!isStandardEdit && entry.assignment !== "configurable") ||
           !categories.every((category) =>
             entry.eligibleCategories.includes(category),
           )
@@ -313,8 +366,13 @@ export class AccessProfilesService {
       revision: revision ?? "",
       name,
       description: input.description.trim(),
-      kind: "custom",
-      policy: input.analystAssignable ? "analyst" : "manager",
+      kind: isStandardEdit ? "standard" : "custom",
+      policy:
+        isStandardEdit && existing!.policy === "protected"
+          ? "protected"
+          : input.analystAssignable
+            ? "analyst"
+            : "manager",
       retiredAt: input.disabled ? new Date() : null,
       eligibleCategories: categories,
       entitlementIds: permissions,
@@ -377,6 +435,7 @@ export class AccessProfilesService {
     proposal: ProfileDefinition,
     existing: ProfileDefinition,
     added: readonly string[],
+    includeSample = true,
   ) {
     const registry = this.auth.config.entitlements;
     // A scheduled assignment is included in the review even when it has not started yet.
@@ -442,13 +501,17 @@ export class AccessProfilesService {
       select count(*) filter (where invalid and source_assignment_id is null)::int as assignments,
         count(*) filter (where invalid and source_assignment_id is not null)::int as delegations,
         count(distinct account_id) filter (where covered)::int as "alreadyInDefaults",
-        coalesce((select jsonb_agg(preview) from (
-          select i.display_name as name, i.institutional_reference as reference from ${identity} i
-          where exists (select 1 from involved x where x.account_id=i.user_id)
-            and ${actor.whereIamAccounts("iam.directory.view", sql`i.category`)}
-            and (not i.synthetic or ${this.auth.isDevelopment})
-          order by i.display_name,i.user_id limit 8
-        ) preview),'[]'::jsonb) as sample from involved
+        ${
+          includeSample
+            ? sql`coalesce((select jsonb_agg(preview) from (
+                select i.display_name as name, i.institutional_reference as reference from ${identity} i
+                where exists (select 1 from involved x where x.account_id=i.user_id)
+                  and ${actor.whereIamAccounts("iam.directory.view", sql`i.category`)}
+                  and (not i.synthetic or ${this.auth.isDevelopment})
+                order by i.display_name,i.user_id limit 8
+              ) preview),'[]'::jsonb)`
+            : sql`'[]'::jsonb`
+        } as sample from involved
     `);
     return impact!;
   }
@@ -459,10 +522,17 @@ export class AccessProfilesService {
     id: string,
     revision: string,
     input: ProfileInput,
+    includeSample = true,
   ) {
-    const proposal = this.proposal(id, revision, input);
     const existing = await authority.loadProfile(id);
     if (!existing) throw new NotFoundException("Access profile not found.");
+    const proposal = this.proposal(
+      id,
+      revision,
+      input,
+      existing,
+      authority.actor.superuser,
+    );
     const result = await authority.previewProfileChange(proposal, revision);
     const impact = await this.impact(
       tx,
@@ -470,6 +540,7 @@ export class AccessProfilesService {
       proposal,
       existing,
       result.added,
+      includeSample,
     );
     const { fingerprint, ...effective } = await reviewEffectiveDelta(
       tx,
@@ -549,6 +620,7 @@ export class AccessProfilesService {
           id,
           revision,
           input,
+          false,
         );
         if (summary.token !== token) changed();
         const updated = await tx
@@ -767,5 +839,174 @@ export class AccessProfilesService {
         };
       },
     );
+  }
+
+  async compare(request: FastifyRequest, leftId: string, rightId: string) {
+    await this.auth.authorize(request, "iam.profile.view");
+    if (!leftId || !rightId || leftId === rightId)
+      throw new BadRequestException("Select two distinct profiles to compare.");
+    const [left, right] = await Promise.all([
+      this.get(request, leftId, 1),
+      this.get(request, rightId, 1),
+    ]);
+    const leftSet = new Map(left.permissions.map((p) => [p.id, p]));
+    const rightSet = new Map(right.permissions.map((p) => [p.id, p]));
+    const sharedPermissions = left.permissions.filter((p) =>
+      rightSet.has(p.id),
+    );
+    const leftOnlyPermissions = left.permissions.filter(
+      (p) => !rightSet.has(p.id),
+    );
+    const rightOnlyPermissions = right.permissions.filter(
+      (p) => !leftSet.has(p.id),
+    );
+    return {
+      left: {
+        id: left.id,
+        name: left.name,
+        description: left.description,
+        kind: left.kind,
+        policy: left.policy,
+        disabled: left.disabled,
+        categories: left.categories,
+        assignedCount: left.assignedCount,
+      },
+      right: {
+        id: right.id,
+        name: right.name,
+        description: right.description,
+        kind: right.kind,
+        policy: right.policy,
+        disabled: right.disabled,
+        categories: right.categories,
+        assignedCount: right.assignedCount,
+      },
+      sharedPermissions,
+      leftOnlyPermissions,
+      rightOnlyPermissions,
+    };
+  }
+
+  async affected(
+    request: FastifyRequest,
+    id: string,
+    query: { page?: number; category?: IdentityCategory; search?: string },
+  ) {
+    const actor = await this.auth.authorize(request, "iam.profile.view");
+    const [profile] = await this.db
+      .select()
+      .from(accessProfile)
+      .where(and(eq(accessProfile.id, id), this.visibility(actor)));
+    if (!profile) throw new NotFoundException("Access profile not found.");
+    const page = query.page ?? 1;
+    const term = query.search?.trim();
+    const { rows } = await this.db.execute<{
+      accountId: string;
+      fullName: string;
+      username: string;
+      reference: string;
+      category: IdentityCategory;
+      scopeType: string;
+      resourceId: string | null;
+      startsAt: Date;
+      expiresAt: Date | null;
+      total: number;
+    }>(sql`
+      select i.user_id as "accountId", i.display_name as "fullName", u.username,
+        i.institutional_reference as reference, i.category,
+        a.scope_type as "scopeType", a.resource_id as "resourceId",
+        a.starts_at as "startsAt", a.expires_at as "expiresAt",
+        count(*) over()::int as total
+      from ${accessAssignment} a
+      join ${identity} i on i.user_id = a.account_id
+      join auth_user u on u.id = i.user_id
+      where a.profile_id = ${id} and ${current}
+        and ${actor.whereIamAccounts("iam.directory.view", sql`i.category`)}
+        and ${actor.whereIamAccounts("iam.profile.view", sql`i.category`)}
+        and (not i.synthetic or ${this.auth.isDevelopment})
+        and ${query.category ? sql`i.category = ${query.category}` : sql`true`}
+        and ${term ? sql`(i.display_name ilike ${"%" + searchLiteral(term) + "%"} or i.institutional_reference ilike ${"%" + searchLiteral(term) + "%"})` : sql`true`}
+      order by lower(i.display_name), i.user_id, a.id
+      limit 25 offset ${(page - 1) * 25}
+    `);
+    return {
+      items: rows.map((row) => ({
+        accountId: row.accountId,
+        fullName: row.fullName,
+        username: row.username,
+        reference: row.reference,
+        category: row.category,
+        scopeType: row.scopeType,
+        resourceId: row.resourceId,
+        startsAt: new Date(row.startsAt).toISOString(),
+        expiresAt: row.expiresAt ? new Date(row.expiresAt).toISOString() : null,
+      })),
+      count: rows[0]?.total ?? 0,
+      page,
+      pageSize: 25,
+    };
+  }
+
+  async exportAffected(request: FastifyRequest, id: string) {
+    const actor = await this.auth.authorize(request, "iam.profile.view");
+    if (!actor.has("iam.export.run")) throw deny();
+    const profile = await this.get(request, id, 1);
+    const { rows } = await this.db.execute<{
+      accountId: string;
+      fullName: string;
+      username: string;
+      reference: string;
+      category: IdentityCategory;
+      scopeType: string;
+      resourceId: string | null;
+      startsAt: Date;
+      expiresAt: Date | null;
+    }>(sql`
+      select i.user_id as "accountId", i.display_name as "fullName", u.username,
+        i.institutional_reference as reference, i.category,
+        a.scope_type as "scopeType", a.resource_id as "resourceId",
+        a.starts_at as "startsAt", a.expires_at as "expiresAt"
+      from ${accessAssignment} a
+      join ${identity} i on i.user_id = a.account_id
+      join auth_user u on u.id = i.user_id
+      where a.profile_id = ${id} and ${current}
+        and ${actor.whereIamAccounts("iam.directory.view", sql`i.category`)}
+        and ${actor.whereIamAccounts("iam.profile.view", sql`i.category`)}
+        and (not i.synthetic or ${this.auth.isDevelopment})
+      order by lower(i.display_name), i.user_id
+      limit 5000
+    `);
+    return writeWorkbookReport([
+      {
+        name: "Profile Assignees",
+        headings: [
+          "Profile",
+          "Full Name",
+          "University ID",
+          "Username",
+          "Category",
+          "Scope Type",
+          "Resource ID",
+          "Starts At",
+          "Expires At",
+        ],
+        rows: rows.map((row) => [
+          profile.name,
+          row.fullName,
+          row.reference,
+          row.username,
+          row.category,
+          row.scopeType,
+          row.resourceId ?? "",
+          new Date(row.startsAt).toISOString(),
+          row.expiresAt ? new Date(row.expiresAt).toISOString() : "",
+        ]),
+      },
+      {
+        name: "Profile Permissions",
+        headings: ["Module", "Permission ID", "Permission Label"],
+        rows: profile.permissions.map((p) => [p.module, p.id, p.label]),
+      },
+    ]);
   }
 }

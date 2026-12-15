@@ -17,6 +17,12 @@ import { AccessAssignmentsService } from "./iam/access-assignments.js";
 import { BulkController } from "./iam/bulk.controller.js";
 import { IamWorkspaceController } from "./iam/workspace.controller.js";
 import { IamWorkspaceService } from "./iam/workspace.js";
+import {
+  IdentityAttributeController,
+  OrganizationController,
+  UniversityIdController,
+  OrganizationService,
+} from "./iam/organization.js";
 import { BulkService } from "./iam/bulk.js";
 @Injectable()
 export class DatabaseService implements OnApplicationShutdown {
@@ -52,9 +58,21 @@ export class HealthController {
     AccessManagementController,
     BulkController,
     IamWorkspaceController,
+    IdentityAttributeController,
+    OrganizationController,
+    UniversityIdController,
   ],
   providers: [
     DatabaseService,
+    {
+      provide: OrganizationService,
+      inject: [DatabaseService, AuthorizationService, AccessAssignmentsService],
+      useFactory: (
+        db: DatabaseService,
+        auth: AuthorizationService,
+        assignments: AccessAssignmentsService,
+      ) => new OrganizationService(db.connection.db, auth, assignments),
+    },
     {
       provide: IamWorkspaceService,
       inject: [DatabaseService, AuthorizationService],
@@ -90,11 +108,17 @@ export class HealthController {
     },
     {
       provide: UserManagementService,
-      inject: [DatabaseService, AuthorizationService],
+      inject: [DatabaseService, AuthorizationService, AccessAssignmentsService],
       useFactory: (
         database: DatabaseService,
         authorization: AuthorizationService,
-      ) => new UserManagementService(database.connection.db, authorization),
+        assignments: AccessAssignmentsService,
+      ) =>
+        new UserManagementService(
+          database.connection.db,
+          authorization,
+          assignments,
+        ),
     },
     {
       provide: AccessProfilesService,

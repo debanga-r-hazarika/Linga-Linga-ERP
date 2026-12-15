@@ -144,6 +144,54 @@
   font-size: 13px;
 }
 
+.access-mode-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 10px;
+}
+
+.access-mode-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 44px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-DEFAULT);
+  background: var(--surface-container-lowest);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-state) var(--ease-state),
+    border-color var(--duration-state) var(--ease-state);
+}
+
+.access-mode-card:hover {
+  background: var(--surface-container-low);
+}
+
+.access-mode-card[data-selected="true"] {
+  background: var(--surface-container-low);
+  border-color: var(--primary);
+}
+
+.access-mode-card input[type="radio"] {
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+
+.access-mode-card strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.access-mode-card small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
 .access-profile-form textarea {
   width: 100%;
   padding: 8px 10px;

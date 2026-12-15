@@ -1,11 +1,15 @@
 import {
   BadRequestException,
+  Body,
   Controller,
   Get,
+  HttpCode,
   Inject,
   Param,
+  Post,
   Query,
   Req,
+  Res,
   UseInterceptors,
 } from "@nestjs/common";
 import {
@@ -21,6 +25,7 @@ import {
   IsIn,
   IsDateString,
   IsInt,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
@@ -30,8 +35,12 @@ import {
   Min,
   MinLength,
 } from "class-validator";
-import type { AccountStatus, IdentityCategory } from "@great/shared";
-import type { FastifyRequest } from "fastify";
+import type {
+  AccountStatus,
+  AccessSimulationInput,
+  IdentityCategory,
+} from "@great/shared";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import { categories } from "./catalogue.js";
 import { PrivateAccountResponse } from "./user-management.controller.js";
 import { IamWorkspaceService } from "./workspace.js";
@@ -216,6 +225,49 @@ class Activity extends Paged {
   outcome?: string;
 }
 
+class GraphFilter {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  module?: string;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  sourceId?: string;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsIn(["true", "false"])
+  includeInactive?: string;
+}
+
+class CompareQuery {
+  @ApiProperty() @IsString() @MinLength(1) @MaxLength(128) left!: string;
+  @ApiProperty() @IsString() @MinLength(1) @MaxLength(128) right!: string;
+}
+
+class SimulateBody {
+  @ApiProperty() @IsString() @MinLength(1) @MaxLength(128) userId!: string;
+  @ApiProperty({ enum: ["grant", "replace", "revoke"] })
+  @IsIn(["grant", "replace", "revoke"])
+  mode!: AccessSimulationInput["mode"];
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  profileId?: string;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  assignmentId?: string;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsObject()
+  scope?: AccessSimulationInput["scope"];
+}
+
 @ApiTags("Fusion IAM Workspace")
 @Controller("iam")
 @UseInterceptors(PrivateAccountResponse)
@@ -313,6 +365,28 @@ export class IamWorkspaceController {
     return this.service.filters(request, query.search);
   }
 
+  @Get("user-access/compare")
+  @ApiOperation({
+    summary:
+      "Compare effective permissions and scopes across two authorized accounts",
+  })
+  compareAccounts(
+    @Req() request: FastifyRequest,
+    @Query() query: CompareQuery,
+  ) {
+    return this.service.compareAccounts(request, query.left, query.right);
+  }
+
+  @Post("user-access/simulate")
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      "Run a non-mutating effective access impact simulation for an account",
+  })
+  simulateAccess(@Req() request: FastifyRequest, @Body() body: SimulateBody) {
+    return this.service.simulateAccess(request, body);
+  }
+
   @Get("user-access/:id")
   @ApiOperation({
     summary:
@@ -331,6 +405,118 @@ export class IamWorkspaceController {
   })
   inspection(@Req() request: FastifyRequest, @Param() { id }: AccountId) {
     return this.service.inspection(request, id);
+  }
+
+  @Get("user-access/:id/graph")
+  @ApiOperation({
+    summary: "Retrieve progressive access relationship graph for one account",
+  })
+  accessGraph(
+    @Req() request: FastifyRequest,
+    @Param() { id }: AccountId,
+    @Query() query: GraphFilter,
+  ) {
+    return this.service.accessGraph(request, id, {
+      module: query.module,
+      sourceId: query.sourceId,
+      includeInactive: query.includeInactive === "true",
+    });
+  }
+
+  @Get("user-access/:id/matrix")
+  @ApiOperation({
+    summary: "Retrieve effective permission by resource scope matrix",
+  })
+  accessMatrix(@Req() request: FastifyRequest, @Param() { id }: AccountId) {
+    return this.service.accessMatrix(request, id);
+  }
+
+  @Post("user-access/:id/export")
+  @ApiOperation({ summary: "Export effective access matrix to XLSX" })
+  async exportAccessMatrix(
+    @Req() request: FastifyRequest,
+    @Param() { id }: AccountId,
+    @Res() reply: FastifyReply,
+  ) {
+    const bytes = await this.service.exportAccessMatrix(request, id);
+    return reply
+      .code(200)
+      .header("Cache-Control", "private, no-store")
+      .header("X-Content-Type-Options", "nosniff")
+      .header(
+        "Content-Disposition",
+        'attachment; filename="iam-effective-access.xlsx"',
+      )
+      .type("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+      .send(bytes);
+  }
+
+  @Get("user-access/:id/timeline")
+  @ApiOperation({ summary: "Retrieve recorded chronological access timeline" })
+  accessTimeline(@Req() request: FastifyRequest, @Param() { id }: AccountId) {
+    return this.service.accessTimeline(request, id);
+  }
+
+  @Get("activity/summary")
+  @ApiOperation({
+    summary: "Read authorized audit analytics and distributions",
+  })
+  activitySummary(@Req() request: FastifyRequest, @Query() query: Activity) {
+    if (query.start && query.end && query.start > query.end)
+      throw new BadRequestException(
+        "The end date must be on or after the start date.",
+      );
+    return this.service.activitySummary(request, query);
+  }
+
+  @Post("activity/export")
+  @ApiOperation({
+    summary: "Export filtered authorized audit log events to XLSX",
+  })
+  async exportActivity(
+    @Req() request: FastifyRequest,
+    @Query() query: Activity,
+    @Res() reply: FastifyReply,
+  ) {
+    if (query.start && query.end && query.start > query.end)
+      throw new BadRequestException(
+        "The end date must be on or after the start date.",
+      );
+    const bytes = await this.service.exportActivity(request, query);
+    return reply
+      .code(200)
+      .header("Cache-Control", "private, no-store")
+      .header("X-Content-Type-Options", "nosniff")
+      .header(
+        "Content-Disposition",
+        'attachment; filename="iam-audit-logs.xlsx"',
+      )
+      .type("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+      .send(bytes);
+  }
+
+  @Get("audit-logs")
+  auditLogs(@Req() request: FastifyRequest, @Query() query: Activity) {
+    return this.activity(request, query);
+  }
+
+  @Get("audit-logs/summary")
+  auditLogsSummary(@Req() request: FastifyRequest, @Query() query: Activity) {
+    return this.activitySummary(request, query);
+  }
+
+  @Post("audit-logs/export")
+  exportAuditLogs(
+    @Req() request: FastifyRequest,
+    @Query() query: Activity,
+    @Res() reply: FastifyReply,
+  ) {
+    return this.exportActivity(request, query, reply);
+  }
+
+  @Get("audit-logs/:id")
+  auditLogEvent(@Req() request: FastifyRequest, @Param() params: EventId) {
+    return this.event(request, params);
   }
 
   @Get("activity")

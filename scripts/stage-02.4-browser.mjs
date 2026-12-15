@@ -60,7 +60,9 @@ async function reflow(page, name) {
 async function inputFile(rows, filename, templateBytes) {
   const book = new ExcelJS.Workbook();
   await book.xlsx.load(templateBytes ?? (await template("create", "student")));
-  rows.forEach((row) => book.getWorksheet("Input").addRow(row));
+  rows.forEach((row) =>
+    book.getWorksheet("Input").addRow([...row, "BROWSER-PROG", "2026"]),
+  );
   return {
     name: filename,
     mimeType:
@@ -91,6 +93,11 @@ async function start(page, rows, filename, capture = false) {
 
 try {
   await mkdir(artifacts, { recursive: true });
+  await query(
+    `insert into iam_organizational_unit(name,code,short_name,unit_type,applicable_categories,created_by,updated_by)
+    values ('Browser programme','BROWSER-PROG','Browser','programme',array['student']::identity_category[],$1,$1)`,
+    [fixture.ids.get("admin")],
+  );
   await serveWeb(server);
   await app.listen(4189, "127.0.0.1");
   browser = await chromium.launch({ channel: "msedge", headless: true });
@@ -120,9 +127,9 @@ try {
   await button(page, "Sign in").click();
   await heading(page, "My Workspace").waitFor();
   await page
-    .getByRole("link", { name: "Bulk Operations", exact: true })
+    .getByRole("link", { name: "Bulk Management", exact: true })
     .click();
-  await heading(page, "Bulk Operations").waitFor();
+  await heading(page, "Bulk Management").waitFor();
   await page.getByText("New batches will appear here after review.").waitFor();
   await screen(page, "01-workspace");
   await axe(page, "workspace");
@@ -160,7 +167,7 @@ try {
   await button(page, "Start Processing").click();
   const confirm = page.getByRole("dialog", { name: "Confirm Create Users" });
   assert.equal(await button(confirm, "Start Processing").isDisabled(), true);
-  await confirm.getByRole("checkbox", { name: /Exclude 1 invalid/ }).check();
+  await confirm.getByRole("radio", { name: /Process valid records/ }).check();
   await screen(page, "06-confirmation");
   await axe(page, "confirmation");
   await button(confirm, "Start Processing").click();
@@ -174,7 +181,7 @@ try {
 
   step = "persisted progress and batch history";
   await page
-    .getByRole("link", { name: "Bulk Operations", exact: true })
+    .getByRole("link", { name: "Bulk Management", exact: true })
     .last()
     .click();
   await start(
@@ -197,7 +204,7 @@ try {
   await heading(page, "Completed").waitFor();
   await screen(page, "09-completed");
   await page
-    .getByRole("link", { name: "Bulk Operations", exact: true })
+    .getByRole("link", { name: "Bulk Management", exact: true })
     .last()
     .click();
   await page
@@ -214,9 +221,9 @@ try {
     select 'browser-page-'||n,'browser-page-'||n,'browser-page-'||n,'BROWSER-PAGE-'||n,'Browser Page '||n,'student','fixture',false
     from generate_series(1,32) n`);
   await page
-    .getByRole("link", { name: "User Management", exact: true })
+    .getByRole("link", { name: "Central Directory", exact: true })
     .click();
-  await heading(page, "User Management").waitFor();
+  await heading(page, "Central Directory").waitFor();
   await page.getByRole("searchbox").fill("Browser Page");
   await page.getByText("32 users", { exact: true }).waitFor();
   await page
@@ -247,7 +254,7 @@ try {
   await button(page.getByRole("dialog"), "Start Processing").click();
   await heading(page, "Completed").waitFor();
   await page
-    .getByRole("link", { name: "User Management", exact: true })
+    .getByRole("link", { name: "Central Directory", exact: true })
     .click();
   await button(page, "Export Users").click();
   const exportDialog = page.getByRole("dialog", { name: "Export Users" });
@@ -262,7 +269,7 @@ try {
 
   step = "dark theme and mobile";
   await page
-    .getByRole("link", { name: "Bulk Operations", exact: true })
+    .getByRole("link", { name: "Bulk Management", exact: true })
     .click();
   await heading(page, "Recent batches").waitFor();
   await page.evaluate(() => {
@@ -278,12 +285,12 @@ try {
   const warm = [];
   for (let index = 0; index < 5; index++) {
     await page
-      .getByRole("link", { name: "User Management", exact: true })
+      .getByRole("link", { name: "Central Directory", exact: true })
       .click();
-    await heading(page, "User Management").waitFor();
+    await heading(page, "Central Directory").waitFor();
     const begin = performance.now();
     await page
-      .getByRole("link", { name: "Bulk Operations", exact: true })
+      .getByRole("link", { name: "Bulk Management", exact: true })
       .click();
     await page
       .getByRole("row")

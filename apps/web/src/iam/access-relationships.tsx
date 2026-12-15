@@ -1,4 +1,5 @@
 import type { AccessInspection, AccessSourceType } from "@great/shared";
+import { RotateCcw } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Button } from "../components/ui";
 import { moduleLabel, scopeLabel } from "./access/api";
@@ -43,14 +44,34 @@ export default function AccessRelationships({
       ),
     [data.sources, type, scope, module],
   );
+  const hasFilters = Boolean(type || module || scope);
   return (
     <section className="iam-panel iam-section">
-      <h2>Access relationships</h2>
-      <p>
-        Expand an access source to trace its profile, permission groups and
-        scope.
-      </p>
-      <div className="iam-workspace-filters">
+      <div className="iam-panel-heading">
+        <div>
+          <h2>Access relationships</h2>
+          <p className="iam-muted">
+            Expand an access source to trace its profile, permission groups, and
+            resource scope.
+          </p>
+        </div>
+        {hasFilters && (
+          <Button
+            type="button"
+            onClick={() => {
+              setType("");
+              setModule("");
+              setScope("");
+              setLimit(12);
+              setReset((value) => value + 1);
+            }}
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+            <span>Reset</span>
+          </Button>
+        )}
+      </div>
+      <div className="iam-audit-filter-grid">
         <SelectFilter
           label="Access source"
           value={type}
@@ -94,17 +115,6 @@ export default function AccessRelationships({
             <option key={value}>{value}</option>
           ))}
         </SelectFilter>
-        <Button
-          onClick={() => {
-            setType("");
-            setModule("");
-            setScope("");
-            setLimit(12);
-            setReset((value) => value + 1);
-          }}
-        >
-          Reset view
-        </Button>
       </div>
       <div className="iam-tree" key={reset}>
         <strong>{data.account.fullName}</strong>

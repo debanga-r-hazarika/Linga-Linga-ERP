@@ -46,9 +46,11 @@ type GrantRow = {
   origin: "baseline" | "supplemental" | "assignment" | null;
   assignmentId: string | null;
   scope: StoredScope | null;
+  profileId?: string | null;
   profile: ProfileDefinition | null;
   source:
     | (StoredScope & {
+        profileId?: string | null;
         profile: ProfileDefinition | null;
         category: IdentityCategory;
       })
@@ -83,14 +85,6 @@ export function scopeResolver(
   return config.scopes.get(`${module}:${type}`);
 }
 
-function assistantIsCurrent(assignmentId: SQL) {
-  return sql`not exists (
-    select 1 from ${assistantRelationship} relationship
-    join ${responsibility} role on role.id = relationship.responsibility_id
-    where relationship.assignment_id = ${assignmentId}
-      and (relationship.ended_at is not null or role.ended_at is not null)
-  )`;
-}
 export function profileJson(profileId: SQL) {
   return sql`(select jsonb_build_object(
     'id', p.id, 'kind', p.kind, 'name', p.name, 'description', p.description,
@@ -109,6 +103,7 @@ export function effectiveAccessQuery(
     accounts?: SQL;
   },
   at = sql`statement_timestamp()`,
+  inlineProfiles = true,
 ) {
   const environment = principal.development ? "development" : "production";
   const now = at;
@@ -125,21 +120,39 @@ export function effectiveAccessQuery(
         ${principal.sessionId ? sql`and s.expires_at > ${now} and s.created_at + interval '720 hours' > ${now}` : sql``}
     ),
     active_grants as (
-      select a.* from principal cross join lateral (
-        select * from ${accessAssignment} a where a.account_id = principal.user_id and a.revoked_at is null
-          and a.starts_at <= ${now} and (a.expires_at is null or a.expires_at > ${now})
-        limit ${maxAssignments + 1}
-      ) a
+      ${
+        principal.accounts
+          ? sql`select a.*, count(*) over (partition by a.account_id) as grant_count
+              from ${accessAssignment} a
+              inner join principal on principal.user_id = a.account_id
+              where a.revoked_at is null
+                and a.starts_at <= ${now} and (a.expires_at is null or a.expires_at > ${now})`
+          : sql`select a.*, 0::bigint as grant_count from principal cross join lateral (
+              select * from ${accessAssignment} a where a.account_id = principal.user_id and a.revoked_at is null
+                and a.starts_at <= ${now} and (a.expires_at is null or a.expires_at > ${now})
+              limit ${maxAssignments + 1}
+            ) a`
+      }
     ),
     overflow as (
-      select account_id from active_grants group by account_id having count(*) > ${maxAssignments}
+      ${
+        principal.accounts
+          ? sql`select distinct account_id from active_grants where grant_count > ${maxAssignments}`
+          : sql`select account_id from active_grants group by account_id having count(*) > ${maxAssignments}`
+      }
+    ),
+    ended_assistants as materialized (
+      select ar.assignment_id
+      from ${assistantRelationship} ar
+      join ${responsibility} role on role.id = ar.responsibility_id
+      where ar.ended_at is not null or role.ended_at is not null
     ),
     grants as (
       select a.account_id, 'assignment' as origin, a.id as assignment_id, a.profile_id,
         jsonb_build_object('scopeType', a.scope_type, 'resourceId', a.resource_id, 'targetCategories', a.target_categories) as scope,
         a.source_assignment_id is not null as delegated,
         case when src.id is not null and src_owner.user_id is not null and src.source_assignment_id is null
-          and ${assistantIsCurrent(sql`src.id`)}
+          and not exists (select 1 from ended_assistants ea where ea.assignment_id = src.id)
           and not exists (select 1 from ${protectedAuthority} h where h.account_id = src.account_id)
           and not exists (
             select 1 from ${accessAssignment} candidate where candidate.account_id = src.account_id
@@ -149,7 +162,12 @@ export function effectiveAccessQuery(
           )
           then jsonb_build_object(
             'scopeType', src.scope_type, 'resourceId', src.resource_id, 'targetCategories', src.target_categories,
-            'profile', ${profileJson(sql`src.profile_id`)}, 'category', src_owner.category
+            ${
+              inlineProfiles
+                ? sql`'profile', ${profileJson(sql`src.profile_id`)},`
+                : sql`'profileId', src.profile_id,`
+            }
+            'category', src_owner.category
           ) end as source
       from active_grants a
       left join ${accessAssignment} src on src.id = a.source_assignment_id and src.account_id = a.granted_by
@@ -157,7 +175,7 @@ export function effectiveAccessQuery(
         and a.starts_at >= src.starts_at and (src.expires_at is null or a.expires_at <= src.expires_at)
       left join ${identity} src_owner on src_owner.user_id = src.account_id and src_owner.state = 'active'
         and not src_owner.must_change_password and (not src_owner.synthetic or ${principal.development})
-      where ${assistantIsCurrent(sql`a.id`)}
+      where not exists (select 1 from ended_assistants ea where ea.assignment_id = a.id)
       union all
       select p.user_id, 'baseline', null, d.baseline_profile_id, null, false, null
       from principal p join ${defaultAccess} d on d.category = p.category
@@ -168,13 +186,22 @@ export function effectiveAccessQuery(
     )
     select p.user_id as "accountId", p.category, p.superuser as "isSuperuser",
       g.origin, g.assignment_id as "assignmentId", g.scope, g.source, g.delegated,
-      overflow.account_id is not null as "assignmentsOverflow", definition.profile
+      overflow.account_id is not null as "assignmentsOverflow",
+      ${
+        inlineProfiles
+          ? sql`definition.profile`
+          : sql`g.profile_id as "profileId"`
+      }
     from principal p left join grants g on g.account_id = p.user_id
     left join overflow on overflow.account_id = p.user_id
-    left join (
-      select reference.profile_id, ${profileJson(sql`reference.profile_id`)} as profile
-      from (select distinct profile_id from grants) reference
-    ) definition on definition.profile_id = g.profile_id
+    ${
+      inlineProfiles
+        ? sql`left join (
+            select reference.profile_id, ${profileJson(sql`reference.profile_id`)} as profile
+            from (select distinct profile_id from grants) reference
+          ) definition on definition.profile_id = g.profile_id`
+        : sql``
+    }
   `;
 }
 
@@ -263,12 +290,18 @@ export function directAssignmentScope(
   category: IdentityCategory,
   stored: StoredScope | null,
   config: AuthorizationRegistry,
+  validProfileCache?: Map<ProfileDefinition, boolean>,
 ) {
+  let valid = validProfileCache?.get(profile);
+  if (valid === undefined) {
+    valid = validateProfile(profile, config.entitlements);
+    validProfileCache?.set(profile, valid);
+  }
   if (
     profile.kind === "baseline" ||
     profile.entitlementIds.length > maxEntitlements ||
     !profile.eligibleCategories.includes(category) ||
-    !validateProfile(profile, config.entitlements)
+    !valid
   )
     return;
   const scope = parseScope(stored);
@@ -425,7 +458,7 @@ async function resolveStoredAccess(
 }
 
 // Resolve bounded cohorts with the same authorization rules and deduplicate resource checks.
-export const accessCohortSize = 1000;
+export const accessCohortSize = 4000;
 export async function inspectAccountPage(
   database: QueryExecutor,
   accounts: SQL,
@@ -471,18 +504,49 @@ async function resolveCohort(
   replacement?: ProfileDefinition,
 ) {
   const { rows } = await database.execute<GrantRow>(
-    effectiveAccessQuery({ accounts, development }, at),
+    effectiveAccessQuery({ accounts, development }, at, false),
   );
+  const profileIds = new Set<string>();
+  for (const row of rows) {
+    if (row.profileId) profileIds.add(row.profileId);
+    if (row.source?.profileId) profileIds.add(row.source.profileId);
+  }
+  const profiles = new Map<string, ProfileDefinition>();
+  if (profileIds.size) {
+    const { rows: defs } = await database.execute<{
+      id: string;
+      profile: ProfileDefinition | null;
+    }>(sql`
+      select reference.id, ${profileJson(sql`reference.id`)} as profile
+      from jsonb_array_elements_text(${JSON.stringify([...profileIds])}::jsonb) as reference(id)
+    `);
+    for (const def of defs) {
+      if (def.profile) profiles.set(def.id, def.profile);
+    }
+  }
   const groups = new Map<string, GrantRow[]>();
   for (const row of rows) {
+    const hydrated: GrantRow = {
+      ...row,
+      profile: row.profileId ? (profiles.get(row.profileId) ?? null) : null,
+      source: row.source
+        ? {
+            ...row.source,
+            profile: row.source.profileId
+              ? (profiles.get(row.source.profileId) ?? null)
+              : null,
+          }
+        : null,
+    };
     const group = groups.get(row.accountId) ?? [];
-    group.push(row);
+    group.push(hydrated);
     groups.set(row.accountId, group);
   }
+  const validProfileCache = new Map<ProfileDefinition, boolean>();
   const scenarios = replacement ? [undefined, replacement] : [undefined];
   const drafts = scenarios.map((profile) =>
     [...groups].flatMap(([id, grants]) => {
-      const draft = interpretAccess(grants, config, profile);
+      const draft = interpretAccess(grants, config, profile, validProfileCache);
       return draft ? [{ id, draft }] : [];
     }),
   );
@@ -520,6 +584,7 @@ function interpretAccess(
   rows: GrantRow[],
   config: AuthorizationRegistry,
   replacement?: ProfileDefinition,
+  validProfileCache?: Map<ProfileDefinition, boolean>,
 ) {
   const account = rows[0];
   if (!account) return;
@@ -527,6 +592,13 @@ function interpretAccess(
   const resourceChecks = new Map<string, SQL>();
   const scopedChecks = new Map<Grant, string>();
   const assignmentsOverflow = account.assignmentsOverflow;
+  const isValidProfile = (profile: ProfileDefinition) => {
+    const cached = validProfileCache?.get(profile);
+    if (cached !== undefined) return cached;
+    const ok = validateProfile(profile, config.entitlements);
+    validProfileCache?.set(profile, ok);
+    return ok;
+  };
   for (const row of rows) {
     const profile =
       replacement && row.profile?.id === replacement.id
@@ -536,7 +608,7 @@ function interpretAccess(
       !profile ||
       profile.entitlementIds.length > maxEntitlements ||
       !profile.eligibleCategories.includes(account.category) ||
-      !validateProfile(profile, config.entitlements)
+      !isValidProfile(profile)
     )
       continue;
     let scope: ResourceScope | undefined;
@@ -564,6 +636,7 @@ function interpretAccess(
         account.category,
         row.scope,
         config,
+        validProfileCache,
       );
     if (
       !scope ||
@@ -590,7 +663,7 @@ function interpretAccess(
         scope.type === "self" ||
         !source.profile.eligibleCategories.includes(source.category) ||
         source.profile.entitlementIds.length > maxEntitlements ||
-        !validateProfile(source.profile, config.entitlements) ||
+        !isValidProfile(source.profile) ||
         !scopeCovers(sourceScope, scope) ||
         !source.profile.entitlementIds.every((id) =>
           scopeSupports(config.entitlements.get(id)!, sourceScope, config),

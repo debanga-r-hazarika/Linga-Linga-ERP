@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   NotFoundException,
 } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
@@ -40,7 +41,8 @@ import {
   scopeResolver,
   scopeSupports,
 } from "./access.js";
-import { deny } from "./access-profiles.js";
+import { deny, searchLiteral } from "./access-profiles.js";
+import { writeWorkbookReport } from "./bulk-workbook.js";
 import { categories, validateProfile } from "./catalogue.js";
 
 type DB = ReturnType<typeof createDatabase>["db"];
@@ -70,7 +72,7 @@ export const uuid = (id: string) => {
 };
 const active = sql`a.revoked_at is null and (a.expires_at is null or a.expires_at > statement_timestamp())`;
 
-function windowFor(startsAt?: string, expiresAt?: string) {
+export function windowFor(startsAt?: string, expiresAt?: string) {
   const now = Date.now();
   const starts = startsAt ? new Date(startsAt) : new Date(now);
   const expires = expiresAt ? new Date(expiresAt) : null;
@@ -322,6 +324,24 @@ export class AccessAssignmentsService {
       !actor.iamCategories("iam.assignment.grant").includes(target.category)
     )
       return deny();
+    return this.eligibleOptions(actor, target.category);
+  }
+
+  provisioningOptions(actor: EffectiveAccess, category: IdentityCategory) {
+    if (
+      !actor.iamCategories("iam.account.create").includes(category) ||
+      !actor.iamCategories("iam.assignment.grant").includes(category) ||
+      !actor.iamCategories("iam.directory.view").includes(category)
+    )
+      return [];
+    return this.eligibleOptions(actor, category, true);
+  }
+
+  private async eligibleOptions(
+    actor: EffectiveAccess,
+    category: IdentityCategory,
+    provisioning = false,
+  ) {
     const { rows } = await this.db.execute<{
       id: string;
       name: string;
@@ -329,18 +349,21 @@ export class AccessAssignmentsService {
       ids: string[];
     }>(sql`
       select p.id,p.name,p.policy, array(select entitlement_id from iam_profile_entitlement where profile_id=p.id order by entitlement_id limit 257) as ids
-      from ${accessProfile} p where p.kind <> 'baseline' and p.retired_at is null and ${target.category}=any(p.eligible_categories)
+      from ${accessProfile} p where p.kind <> 'baseline' and p.retired_at is null and ${category}=any(p.eligible_categories)
       order by p.name,p.id limit 250
     `);
     return rows.flatMap((profile) => {
+      if (
+        provisioning &&
+        (profile.policy === "protected" || isUltra(profile.id))
+      )
+        return [];
       if (
         !actor.superuser &&
         (profile.policy === "protected" ||
           isUltra(profile.id) ||
           (profile.policy === "manager" &&
-            !actor
-              .iamCategories("iam.profile.manage")
-              .includes(target.category)))
+            !actor.iamCategories("iam.profile.manage").includes(category)))
       )
         return [];
       if (!profile.ids.length || !profile.ids.every((id) => actor.has(id)))
@@ -402,6 +425,19 @@ export class AccessAssignmentsService {
     });
   }
 
+  async validateProvisioningGrant(
+    authority: AdministrativeAuthority,
+    category: IdentityCategory,
+    input: Omit<AssignmentInput, "userId">,
+  ) {
+    windowFor(input.startsAt, input.expiresAt);
+    return authority.assertProvisioningAssignment(
+      category,
+      input.profileId,
+      input.scope,
+    );
+  }
+
   async validateGrant(
     tx: DatabaseTransaction,
     authority: AdministrativeAuthority,
@@ -443,7 +479,7 @@ export class AccessAssignmentsService {
     return { scope, starts, expires, profile };
   }
 
-  private async insertGrant(
+  async insertGrant(
     tx: DatabaseTransaction,
     authority: AdministrativeAuthority,
     input: AssignmentInput,
@@ -507,34 +543,12 @@ export class AccessAssignmentsService {
       request,
       "iam.assignment.revoke",
       async (authority, tx) => {
-        const row = await authority.assertRevocation(id);
-        if (row.sourceAssignmentId)
-          throw new BadRequestException(
-            "Use Remove Temporary Access for this assignment.",
-          );
-        if (row.revokedAt)
-          throw new ConflictException("This access has already been removed.");
-        if (isUltra(row.profileId) && !confirmed)
-          throw new BadRequestException(
-            "Confirm removal of ultra-privileged access.",
-          );
-        const [assistant] = await tx
-          .select({ id: assistantRelationship.id })
-          .from(assistantRelationship)
-          .where(
-            and(
-              eq(assistantRelationship.assignmentId, id),
-              sql`${assistantRelationship.endedAt} is null`,
-            ),
-          );
-        if (assistant)
-          throw new ConflictException(
-            "End the assistant relationship to remove its dedicated access.",
-          );
-        await tx
-          .update(accessAssignment)
-          .set({ revokedAt: new Date() })
-          .where(eq(accessAssignment.id, id));
+        const row = await this.revokeInTransaction(
+          tx,
+          authority,
+          id,
+          confirmed,
+        );
         return {
           result: { id },
           history: {
@@ -547,6 +561,53 @@ export class AccessAssignmentsService {
       "administrative",
       bulk,
     );
+  }
+
+  async revokeInTransaction(
+    tx: DatabaseTransaction,
+    authority: AdministrativeAuthority,
+    id: string,
+    confirmed: boolean,
+    combinedAccount?: string,
+  ) {
+    const row = await authority.assertRevocation(id);
+    if (
+      combinedAccount &&
+      (row.accountId !== combinedAccount ||
+        isUltra(row.profileId) ||
+        (await authority.loadProfile(row.profileId))?.policy === "protected")
+    )
+      throw new ForbiddenException(
+        "Use a dedicated access operation for protected profiles.",
+      );
+    if (row.sourceAssignmentId)
+      throw new BadRequestException(
+        "Use Remove Temporary Access for this assignment.",
+      );
+    if (row.revokedAt)
+      throw new ConflictException("This access has already been removed.");
+    if (isUltra(row.profileId) && !confirmed)
+      throw new BadRequestException(
+        "Confirm removal of ultra-privileged access.",
+      );
+    const [assistant] = await tx
+      .select({ id: assistantRelationship.id })
+      .from(assistantRelationship)
+      .where(
+        and(
+          eq(assistantRelationship.assignmentId, id),
+          sql`${assistantRelationship.endedAt} is null`,
+        ),
+      );
+    if (assistant)
+      throw new ConflictException(
+        "End the assistant relationship to remove its dedicated access.",
+      );
+    await tx
+      .update(accessAssignment)
+      .set({ revokedAt: new Date() })
+      .where(eq(accessAssignment.id, id));
+    return row;
   }
 
   private async manageResponsibility(
@@ -1129,5 +1190,192 @@ export class AccessAssignmentsService {
       },
       "own-delegation",
     );
+  }
+
+  async landscape(
+    request: FastifyRequest,
+    filter: {
+      search?: string;
+      profileId?: string;
+      category?: IdentityCategory;
+      sourceType?: "direct" | "assistant" | "temporary";
+      status?: "active" | "scheduled" | "expired" | "revoked";
+      scopeType?: string;
+      page?: number;
+      pageSize?: number;
+    },
+  ) {
+    const actor = await this.auth.authorize(request, "iam.user-access.view");
+    const page = filter.page ?? 1;
+    const pageSize = filter.pageSize ?? 25;
+    const term = filter.search?.trim();
+    const {
+      rows: [result],
+    } = await this.db.execute<{
+      count: number;
+      items: Record<string, unknown>[];
+    }>(sql`
+      with scoped as (
+        select a.id::text, a.account_id as "accountId", i.display_name as "fullName", u.username,
+          i.institutional_reference as "institutionalReference", i.category,
+          p.id as "profileId", p.name as "profileName", p.policy as "profilePolicy",
+          case when a.source_assignment_id is not null then 'temporary'
+            when ar.id is not null then 'assistant' else 'direct' end as "sourceType",
+          a.scope_type as "scopeType", a.resource_id as "resourceId",
+          to_jsonb(a.target_categories) as "targetCategories",
+          case
+            when a.revoked_at is not null then 'Revoked'
+            when a.expires_at is not null and a.expires_at <= statement_timestamp() then 'Expired'
+            when a.starts_at > statement_timestamp() then 'Scheduled'
+            when p.retired_at is not null or i.state <> 'active' or i.must_change_password
+              or coalesce(ar.ended_at, r.ended_at) is not null then 'Inactive'
+            else 'Active'
+          end as status,
+          a.starts_at as "startsAt", a.expires_at as "expiresAt", a.revoked_at as "revokedAt",
+          grantor.display_name as "grantedByName", r.name as "responsibilityName"
+        from ${accessAssignment} a
+        join ${identity} i on i.user_id = a.account_id
+        join ${user} u on u.id = i.user_id
+        join ${accessProfile} p on p.id = a.profile_id
+        left join ${assistantRelationship} ar on ar.assignment_id = a.id
+        left join ${responsibility} r on r.id = ar.responsibility_id
+        left join ${identity} grantor on grantor.user_id = a.granted_by and ${this.accountScope(actor, sql`grantor.category`)}
+        where ${this.accountScope(actor, sql`i.category`)}
+          and (not i.synthetic or ${this.auth.isDevelopment})
+          and (${actor.superuser} or p.policy <> 'protected')
+          and ${filter.category ? sql`i.category = ${filter.category}` : sql`true`}
+          and ${filter.profileId ? sql`p.id = ${filter.profileId}` : sql`true`}
+          and ${filter.scopeType ? sql`a.scope_type = ${filter.scopeType}` : sql`true`}
+          and ${
+            filter.sourceType === "temporary"
+              ? sql`a.source_assignment_id is not null`
+              : filter.sourceType === "assistant"
+                ? sql`ar.id is not null`
+                : filter.sourceType === "direct"
+                  ? sql`a.source_assignment_id is null and ar.id is null`
+                  : sql`true`
+          }
+          and ${
+            filter.status === "revoked"
+              ? sql`a.revoked_at is not null`
+              : filter.status === "expired"
+                ? sql`a.revoked_at is null and a.expires_at is not null and a.expires_at <= statement_timestamp()`
+                : filter.status === "scheduled"
+                  ? sql`a.revoked_at is null and a.starts_at > statement_timestamp()`
+                  : filter.status === "active"
+                    ? sql`a.revoked_at is null and a.starts_at <= statement_timestamp() and (a.expires_at is null or a.expires_at > statement_timestamp())`
+                    : sql`true`
+          }
+          and ${
+            term
+              ? (() => {
+                  const pattern = "%" + searchLiteral(term) + "%";
+                  const emailMatches = [
+                    actor.iamCategories("iam.identity.view").length
+                      ? sql`(${actor.whereIamAccounts("iam.identity.view", sql`i.category`)} and (i.profile ->> 'institutionalEmail') ilike ${pattern})`
+                      : undefined,
+                    actor.iamCategories("iam.identity-sensitive.view").length
+                      ? sql`(${actor.whereIamAccounts("iam.identity-sensitive.view", sql`i.category`)} and (i.profile ->> 'personalEmail') ilike ${pattern})`
+                      : undefined,
+                  ].filter((part): part is ReturnType<typeof sql> =>
+                    Boolean(part),
+                  );
+                  return sql`(i.display_name ilike ${pattern}
+                    or u.username ilike ${pattern}
+                    or i.institutional_reference ilike ${pattern}
+                    or p.name ilike ${pattern}
+                    ${emailMatches.length ? sql`or ${sql.join(emailMatches, sql` or `)}` : sql``})`;
+                })()
+              : sql`true`
+          }
+      ), page_rows as (
+        select * from scoped order by "startsAt" desc, id desc limit ${pageSize} offset ${(page - 1) * pageSize}
+      )
+      select (select count(*)::int from scoped) as count,
+        coalesce((select jsonb_agg(page_rows order by "startsAt" desc, id desc) from page_rows), '[]'::jsonb) as items
+    `);
+    const revocableCats = new Set(actor.iamCategories("iam.assignment.revoke"));
+    return {
+      items: result!.items.map((item) => {
+        const scope = parseScope({
+          scopeType: item.scopeType as string,
+          resourceId: (item.resourceId as string | null) ?? null,
+          targetCategories:
+            (item.targetCategories as IdentityCategory[] | null) ?? null,
+        });
+        const cat = item.category as IdentityCategory;
+        const policy = item.profilePolicy as string;
+        const sourceType = item.sourceType as
+          "direct" | "assistant" | "temporary";
+        const rowStatus = item.status as string;
+        return {
+          ...item,
+          scope: scope ?? { type: "self" },
+          startsAt: new Date(item.startsAt as string).toISOString(),
+          expiresAt: item.expiresAt
+            ? new Date(item.expiresAt as string).toISOString()
+            : null,
+          revokedAt: item.revokedAt
+            ? new Date(item.revokedAt as string).toISOString()
+            : null,
+          canRevoke:
+            sourceType === "direct" &&
+            (rowStatus === "Active" ||
+              rowStatus === "Scheduled" ||
+              rowStatus === "Inactive") &&
+            revocableCats.has(cat) &&
+            (actor.superuser || policy !== "protected"),
+        };
+      }),
+      count: result!.count,
+      page,
+      pageSize,
+    };
+  }
+
+  async exportLandscape(
+    request: FastifyRequest,
+    filter: Parameters<AccessAssignmentsService["landscape"]>[1],
+  ) {
+    const actor = await this.auth.authorize(request, "iam.user-access.view");
+    if (!actor.has("iam.export.run")) throw deny();
+    const page = await this.landscape(request, {
+      ...filter,
+      page: 1,
+      pageSize: 2000,
+    });
+    return writeWorkbookReport([
+      {
+        name: "Access Assignments",
+        headings: [
+          "Assignment ID",
+          "Full Name",
+          "University ID",
+          "Username",
+          "Category",
+          "Profile",
+          "Source Type",
+          "Scope",
+          "Status",
+          "Starts At",
+          "Expires At",
+          "Granted By",
+        ],
+        rows: page.items.map((item: Record<string, unknown>) => [
+          String(item.id),
+          String(item.fullName),
+          String(item.institutionalReference),
+          String(item.username),
+          String(item.category),
+          String(item.profileName),
+          String(item.sourceType),
+          JSON.stringify(item.scope),
+          String(item.status),
+          String(item.startsAt),
+          item.expiresAt ? String(item.expiresAt) : "",
+          item.grantedByName ? String(item.grantedByName) : "",
+        ]),
+      },
+    ]);
   }
 }

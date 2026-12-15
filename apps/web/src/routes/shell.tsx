@@ -14,6 +14,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   ShieldCheck,
+  Settings,
   Users,
   X,
 } from "lucide-react";
@@ -48,13 +49,13 @@ const iamDestinations = [
   },
   {
     to: "/iam/users",
-    label: "User Management",
+    label: "Central Directory",
     flag: "userManagement",
     Icon: Users,
   },
   {
     to: "/iam/bulk",
-    label: "Bulk Operations",
+    label: "Bulk Management",
     flag: "bulkOperations",
     Icon: FileSpreadsheet,
   },
@@ -78,9 +79,15 @@ const iamDestinations = [
   },
   {
     to: "/iam/activity",
-    label: "Activity History",
+    label: "Audit Logs",
     flag: "activityHistory",
     Icon: History,
+  },
+  {
+    to: "/iam/configuration",
+    label: "Configuration",
+    flag: "configuration",
+    Icon: Settings,
   },
 ] as const;
 

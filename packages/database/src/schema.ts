@@ -12,6 +12,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
@@ -125,6 +126,11 @@ export const identity = pgTable(
       .notNull()
       .references(() => person.id),
     displayName: text("display_name").notNull(),
+    profile: jsonb().$type<Record<string, string>>().notNull().default({}),
+    attributes: jsonb()
+      .$type<Record<string, string | number | boolean | string[]>>()
+      .notNull()
+      .default({}),
     category: category().notNull(),
     state: lifecycle().notNull().default("active"),
     mustChangePassword: boolean("must_change_password").notNull().default(true),
@@ -133,14 +139,219 @@ export const identity = pgTable(
       .notNull()
       .default(false),
     synthetic: boolean().notNull().default(false),
+    originalOrganizationId: uuid("original_organization_id").references(
+      (): AnyPgColumn => organizationalUnit.id,
+    ),
+    originalYear: integer("original_year"),
+    universityIdRuleRevision: uuid("university_id_rule_revision"),
   },
   (t) => [
+    index("identity_attributes_gin").using("gin", t.attributes),
     index("identity_person").on(t.personId),
     index("identity_category_user").on(t.category, t.userId),
     index("identity_category_state_user").on(t.category, t.state, t.userId),
     index("identity_name_order").on(sql`lower(${t.displayName})`, t.userId),
     unique().on(t.userId, t.state, t.synthetic),
   ],
+);
+
+export const organizationalUnit = pgTable(
+  "iam_organizational_unit",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    name: text().notNull(),
+    code: text().notNull(),
+    shortName: text("short_name").notNull(),
+    unitType: text("unit_type").notNull(),
+    parentId: uuid("parent_id").references(
+      (): AnyPgColumn => organizationalUnit.id,
+    ),
+    description: text().notNull().default(""),
+    applicableCategories: category("applicable_categories").array().notNull(),
+    archivedAt: time("archived_at"),
+    effectiveFrom: time("effective_from"),
+    effectiveUntil: time("effective_until"),
+    createdAt: time("created_at").notNull().defaultNow(),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+    createdBy: text("created_by")
+      .notNull()
+      .references(() => identity.userId),
+    updatedBy: text("updated_by")
+      .notNull()
+      .references(() => identity.userId),
+    revision: uuid().notNull().defaultRandom(),
+  },
+  (t) => [
+    unique().on(t.code),
+    index("iam_organization_parent").on(t.parentId),
+    check(
+      "iam_organization_code",
+      sql`${t.code} ~ '^[A-Z0-9][A-Z0-9_-]{0,31}$'`,
+    ),
+    check(
+      "iam_organization_type",
+      sql`${t.unitType} in ('institution','school','academic_department','programme','administrative_department','administrative_unit','executive_office','other')`,
+    ),
+    check(
+      "iam_organization_categories",
+      sql`cardinality(${t.applicableCategories}) between 1 and 5 and array_position(${t.applicableCategories}, null) is null`,
+    ),
+    check(
+      "iam_organization_period",
+      sql`${t.effectiveUntil} is null or ${t.effectiveFrom} is null or ${t.effectiveUntil} > ${t.effectiveFrom}`,
+    ),
+    check(
+      "iam_organization_self_parent",
+      sql`${t.parentId} is distinct from ${t.id}`,
+    ),
+  ],
+);
+
+export const identityAttribute = pgTable("iam_identity_attribute", {
+  key: text().primaryKey(),
+  label: text().notNull(),
+  help: text().notNull(),
+  type: text()
+    .$type<
+      | "text"
+      | "multiline"
+      | "number"
+      | "date"
+      | "boolean"
+      | "select"
+      | "multiselect"
+    >()
+    .notNull(),
+  applicableCategories: category("applicable_categories").array().notNull(),
+  sensitive: boolean().notNull(),
+  required: boolean().notNull(),
+  archived: boolean().notNull().default(false),
+  defaultValue: jsonb("default_value").$type<
+    string | number | boolean | string[]
+  >(),
+  options: text().array().notNull(),
+  minimum: integer(),
+  maximum: integer(),
+  displayOrder: integer("display_order").notNull(),
+  section: text().$type<"personal" | "contact" | "institutional">().notNull(),
+  importable: boolean().notNull(),
+  exportable: boolean().notNull(),
+  filterable: boolean().notNull(),
+  revision: uuid().notNull().defaultRandom(),
+});
+
+export const identityRelationship = pgTable(
+  "iam_identity_relationship",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => identity.userId),
+    relatedId: text("related_id")
+      .notNull()
+      .references(() => identity.userId),
+    kind: text().$type<"parent" | "guardian" | "reports_to">().notNull(),
+    startsAt: time("starts_at").notNull(),
+    expiresAt: time("expires_at"),
+    endedAt: time("ended_at"),
+  },
+  (t) => [
+    index("identity_relationship_source").on(t.accountId, t.kind, t.startsAt),
+    index("identity_relationship_target").on(t.relatedId, t.kind, t.startsAt),
+    check(
+      "identity_relationship_no_self",
+      sql`${t.accountId} <> ${t.relatedId}`,
+    ),
+    check(
+      "identity_relationship_kind",
+      sql`${t.kind} in ('parent','guardian','reports_to')`,
+    ),
+    check(
+      "identity_relationship_validity",
+      sql`${t.expiresAt} is null or ${t.expiresAt} > ${t.startsAt}`,
+    ),
+  ],
+);
+
+export const identityAffiliation = pgTable(
+  "iam_identity_affiliation",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => identity.userId),
+    unitId: uuid("unit_id")
+      .notNull()
+      .references(() => organizationalUnit.id),
+    startedAt: time("started_at").notNull().defaultNow(),
+    endedAt: time("ended_at"),
+  },
+  (t) => [
+    index("identity_affiliation_account").on(t.accountId, t.startedAt),
+    index("identity_affiliation_current_unit")
+      .on(t.unitId, t.accountId)
+      .where(sql`${t.endedAt} is null`),
+    uniqueIndex("identity_affiliation_current_pair")
+      .on(t.accountId, t.unitId)
+      .where(sql`${t.endedAt} is null`),
+  ],
+);
+
+export const universityIdRule = pgTable(
+  "iam_university_id_rule",
+  {
+    category: category().primaryKey(),
+    prefix: text().notNull(),
+    separator: text().notNull().default("/"),
+    includeYear: boolean("include_year").notNull().default(false),
+    segmentOrder: text("segment_order")
+      .array()
+      .notNull()
+      .default(sql`ARRAY['prefix','year','organization','serial']::text[]`),
+    organizationType: text("organization_type"),
+    serialLength: integer("serial_length").notNull().default(6),
+    startingSerial: integer("starting_serial").notNull().default(1),
+    active: boolean().notNull().default(true),
+    revision: uuid().notNull().defaultRandom(),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    check("iam_id_prefix", sql`${t.prefix} ~ '^[A-Z][A-Z0-9]{0,15}$'`),
+    check("iam_id_separator", sql`${t.separator} in ('/', '-', '.')`),
+    check("iam_id_serial_length", sql`${t.serialLength} between 3 and 9`),
+    check(
+      "iam_id_starting_serial",
+      sql`${t.startingSerial} between 1 and 999999999`,
+    ),
+  ],
+);
+
+export const universityIdSequence = pgTable(
+  "iam_university_id_sequence",
+  {
+    category: category().notNull(),
+    partition: text().notNull(),
+    lastSerial: integer("last_serial").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.category, t.partition] }),
+    check("iam_id_sequence_positive", sql`${t.lastSerial} > 0`),
+  ],
+);
+
+export const universityIdHistory = pgTable(
+  "iam_university_id_history",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => identity.userId),
+    previousId: text("previous_id").notNull(),
+    universityId: text("university_id").notNull(),
+    ruleRevision: uuid("rule_revision").notNull(),
+    changedAt: time("changed_at").notNull().defaultNow(),
+  },
+  (t) => [unique().on(t.accountId, t.previousId), unique().on(t.universityId)],
 );
 
 export const profileKind = pgEnum("iam_profile_kind", [
@@ -360,6 +571,35 @@ export const iamHistory = pgTable(
   ],
 );
 
+export const iamDirectoryView = pgTable(
+  "iam_directory_view",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => identity.userId),
+    name: text().notNull(),
+    query: jsonb().$type<[string, string][]>().notNull(),
+    columns: text().array().notNull(),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+  },
+  (t) => [unique().on(t.ownerId, t.name)],
+);
+
+export const iamBulkPreset = pgTable(
+  "iam_bulk_preset",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => identity.userId),
+    name: text().notNull(),
+    settings: jsonb().notNull(),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+  },
+  (t) => [unique().on(t.ownerId, t.name)],
+);
+
 export const iamBatch = pgTable(
   "iam_batch",
   {
@@ -384,11 +624,11 @@ export const iamBatch = pgTable(
     index("iam_batch_actor_created").on(t.actorId, t.createdAt, t.id),
     check(
       "iam_batch_status",
-      sql`${t.status} in ('ready','processing','completed','completed_with_errors','interrupted')`,
+      sql`${t.status} in ('ready','processing','completed','completed_with_errors','interrupted','canceled')`,
     ),
     check(
       "iam_batch_operation",
-      sql`${t.operation} in ('create','update','grant','revoke','reset','suspend','deactivate')`,
+      sql`${t.operation} in ('create','update','grant','revoke','reset','suspend','reactivate','deactivate')`,
     ),
   ],
 );

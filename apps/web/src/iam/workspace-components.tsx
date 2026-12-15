@@ -7,13 +7,17 @@ import { iamRequest, userError } from "./api";
 import "./users.css";
 import "./workspace.css";
 
-export function useIamWorkspace<T>(path: string, enabled = true) {
+export function useIamWorkspace<T>(
+  path: string,
+  enabled = true,
+  staleTime = 0,
+) {
   const client = useQueryClient();
   return useQuery({
     queryKey: ["iam", "workspace", path],
     enabled,
     retry: false,
-    staleTime: 0,
+    staleTime,
     queryFn: ({ signal }) => iamRequest<T>(client, "/iam/" + path, { signal }),
   });
 }
@@ -249,5 +253,36 @@ export function ScrollTable({
         {children}
       </table>
     </div>
+  );
+}
+
+export function WorkflowSteps({
+  steps,
+}: {
+  steps: {
+    label: string;
+    state: "done" | "current" | "pending";
+    jump?: () => void;
+  }[];
+}) {
+  return (
+    <ol className="iam-workflow-steps" aria-label="Workflow progress">
+      {steps.map(({ label, state, jump }, position) => (
+        <li
+          key={label}
+          data-state={state}
+          aria-current={state === "current" ? "step" : undefined}
+        >
+          {position > 0 && <ChevronRight size={14} aria-hidden="true" />}
+          {jump ? (
+            <button type="button" onClick={jump}>
+              {label}
+            </button>
+          ) : (
+            <span>{label}</span>
+          )}
+        </li>
+      ))}
+    </ol>
   );
 }

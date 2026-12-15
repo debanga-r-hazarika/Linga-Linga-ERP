@@ -27,4 +27,4 @@ Phase 00 is closed. Phase 01 and Stages 02.1 through 02.4 were accepted for firs
 - Reassess sequencing based on real dependencies when a phase becomes active.
 - Follow the [progressive planning policy](../AGENDA.md#progressive-planning-policy) for phase kickoff, implementation agreement, review, and closure.
 
-The owner authorized Stage 02.6 for the central directory, institutional configuration, advanced bulk management and shared design foundation. Stage 02.7 covers the remaining IAM revision and phase closure.
+The owner accepted Phase 01 and Stages 02.1 through 02.6 for local development. Stage 02.7 completes the Fusion IAM experience redesign, full interactive Access Intelligence, backend optimization, and Phase 02 verification; see its [completion report](phases/phase-02/02.7-COMPLETION.md). Phase 02 awaits final owner acceptance prior to beginning Phase 03.

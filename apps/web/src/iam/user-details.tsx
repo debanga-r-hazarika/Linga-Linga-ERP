@@ -11,7 +11,21 @@ import {
 } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useParams } from "react-router";
-import type { UserAction, UserActivity, UserDetail } from "@great/shared";
+import {
+  identityProfileSections,
+  type IdentityProfileSection,
+  type UserAction,
+  type UserActivity,
+  type UserDetail,
+} from "@great/shared";
+import { IdentityRelationships } from "./identity-relationships";
+import { UserAttributes } from "./identity-attributes";
+import { IdentityAffiliations } from "./identity-affiliations";
+import {
+  IdentityProfileDetail,
+  IdentityProfileInputs,
+  readIdentityProfile,
+} from "./identity-profile";
 import {
   Avatar,
   Button,
@@ -47,7 +61,7 @@ import {
 } from "./components";
 
 const actionDescriptions = {
-  edit: "Update the name shown across the ERP.",
+  edit: "Update the account name and directory profile fields for this user.",
   reset:
     "This ends all of the user’s current sessions. They’ll sign in with the temporary password and choose a new one.",
   suspend:
@@ -96,6 +110,7 @@ function AccountAction({
   const [notice, setNotice] = useState("");
   const [errors, setErrors] = useState<Record<string, string | undefined>>({});
   const [busy, setBusy] = useState(false);
+  const [draftName, setDraftName] = useState(detail.fullName);
   const lock = useRef(false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -116,7 +131,17 @@ function AccountAction({
         (form.elements.namedItem("fullName") as HTMLElement)?.focus();
         return;
       }
-      body = { revision: detail.revision, fullName };
+      const profileValues = detail.profile ? readIdentityProfile(fields) : {};
+      const profilePatch = Object.fromEntries(
+        Object.entries(profileValues).filter(
+          ([key, value]) => value !== (detail.profile?.[key] ?? ""),
+        ),
+      );
+      body = {
+        revision: detail.revision,
+        fullName,
+        ...(Object.keys(profilePatch).length ? { profile: profilePatch } : {}),
+      };
     } else if (action === "reset") {
       path += "/reset-password";
       const { errors, password, confirmPassword } = passwordFields(fields);
@@ -166,7 +191,9 @@ function AccountAction({
       onClose={() => {
         if (!lock.current) close();
       }}
-      className="iam-dialog"
+      className={
+        action === "edit" ? "iam-dialog org-unit-dialog" : "iam-dialog"
+      }
     >
       <p>
         <strong>{detail.fullName}</strong> ·{" "}
@@ -185,27 +212,85 @@ function AccountAction({
       >
         {notice && <Feedback>{notice}</Feedback>}
         {action === "edit" ? (
-          <Field
-            name="fullName"
-            label="Full name"
-            defaultValue={detail.fullName}
-            maxLength={120}
-            required
-            error={errors.fullName}
-          />
+          <>
+            <Field
+              name="fullName"
+              label="Full name"
+              defaultValue={detail.fullName}
+              maxLength={120}
+              required
+              onChange={(event) => setDraftName(event.currentTarget.value)}
+              error={errors.fullName}
+            />
+            {draftName.trim() !== detail.fullName && (
+              <div className="iam-subpanel" aria-live="polite">
+                <strong>Before → After preview</strong>
+                <dl className="iam-data-list">
+                  <div>
+                    <dt>Current name</dt>
+                    <dd>{detail.fullName}</dd>
+                  </div>
+                  <div>
+                    <dt>Proposed name</dt>
+                    <dd>{draftName.trim() || "—"}</dd>
+                  </div>
+                </dl>
+              </div>
+            )}
+            {detail.profile &&
+              profileTabs.map(([section, label]) => (
+                <details
+                  key={section}
+                  className="iam-edit-section"
+                  open={section === "contact"}
+                >
+                  <summary>{label}</summary>
+                  <div className="iam-edit-section-body">
+                    <IdentityProfileInputs
+                      category={detail.category}
+                      section={section}
+                      profile={detail.profile}
+                      sensitive={Boolean(detail.canViewSensitiveProfile)}
+                      editSensitive={Boolean(detail.canEditSensitiveProfile)}
+                    />
+                  </div>
+                </details>
+              ))}
+          </>
         ) : action === "reset" ? (
           <TemporaryPasswordFields errors={errors} />
         ) : (
-          <label className="field">
-            <span>Reason</span>
-            <select name="reasonCode" defaultValue="operator_request">
-              {Object.entries(reasonLabels).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
+          <>
+            <div className="iam-subpanel">
+              <strong>Lifecycle transition impact</strong>
+              <dl className="iam-data-list">
+                <div>
+                  <dt>Current status</dt>
+                  <dd>{detail.status}</dd>
+                </div>
+                <div>
+                  <dt>Proposed status</dt>
+                  <dd>
+                    {action === "suspend"
+                      ? "suspended"
+                      : action === "deactivate"
+                        ? "deactivated"
+                        : "active"}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+            <label className="field">
+              <span>Reason</span>
+              <select name="reasonCode" defaultValue="operator_request">
+                {Object.entries(reasonLabels).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </>
         )}
         <div className="iam-form-actions">
           <Button type="button" onClick={close} disabled={busy}>
@@ -228,7 +313,18 @@ function AccountAction({
   );
 }
 
-type DetailTab = "overview" | "access" | "activity";
+const profileTabs = Object.entries(identityProfileSections) as [
+  IdentityProfileSection,
+  string,
+][];
+type DetailTab =
+  | "overview"
+  | "access"
+  | "activity"
+  | IdentityProfileSection
+  | "affiliations"
+  | "attributes"
+  | "relationships";
 
 export default function UserDetailsPage() {
   const id = useParams().id ?? "";
@@ -265,6 +361,32 @@ export default function UserDetailsPage() {
 
   const tabs: { id: DetailTab; label: string; visible: boolean }[] = [
     { id: "overview", label: "Overview & Account", visible: true },
+    ...profileTabs.map(([id, label]) => ({
+      id,
+      label,
+      visible: Boolean(detail?.profile),
+    })),
+    {
+      id: "affiliations",
+      label: "Affiliations",
+      visible: Boolean(
+        detail?.canManageAffiliations ||
+        detail?.originalAffiliation ||
+        detail?.affiliations.length,
+      ),
+    },
+    {
+      id: "attributes",
+      label: "Custom attributes",
+      visible: Boolean(detail?.customAttributes?.definitions.length),
+    },
+    {
+      id: "relationships",
+      label: "Relationships",
+      visible: Boolean(
+        detail?.canManageRelationships || detail?.relationships.length,
+      ),
+    },
     {
       id: "access",
       label: "Access & Responsibilities",
@@ -284,7 +406,7 @@ export default function UserDetailsPage() {
     <div className="iam-page">
       <Link className="iam-back" to={state?.returnTo ?? userRoot}>
         <ArrowLeft size={15} strokeWidth={1.75} aria-hidden="true" />
-        <span>User Management</span>
+        <span>Central Directory</span>
       </Link>
       {query.isPending ? (
         <Loading label="Loading user details…" />
@@ -413,6 +535,30 @@ export default function UserDetailsPage() {
                         <dt>Identity category</dt>
                         <dd>{categoryLabels[detail.category]}</dd>
                       </div>
+                      {detail.originalAffiliation && (
+                        <div>
+                          <dt>Original affiliation</dt>
+                          <dd>
+                            {detail.originalAffiliation.name} ·{" "}
+                            {detail.originalAffiliation.code}
+                            {detail.originalAffiliation.archived
+                              ? " · Archived"
+                              : ""}
+                          </dd>
+                        </div>
+                      )}
+                      {detail.onboardingDate && (
+                        <div>
+                          <dt>Onboarding date</dt>
+                          <dd>{dateLabel(detail.onboardingDate)}</dd>
+                        </div>
+                      )}
+                      {detail.originalYear && (
+                        <div>
+                          <dt>Original year</dt>
+                          <dd>{detail.originalYear}</dd>
+                        </div>
+                      )}
                       <div>
                         <dt>Password</dt>
                         <dd>
@@ -475,6 +621,22 @@ export default function UserDetailsPage() {
                       )}
                     </dl>
                     <div className="iam-detail-actions">
+                      {identity.data?.bulkOperations &&
+                        detail.actions.length > 0 && (
+                          <Link
+                            className="iam-back"
+                            to="/iam/bulk"
+                            state={{
+                              selection: {
+                                mode: "selected",
+                                ids: [detail.accountId],
+                              },
+                              returnTo: location.pathname,
+                            }}
+                          >
+                            Open Bulk Management
+                          </Link>
+                        )}
                       {canOpenAccess && (
                         <Link
                           className="iam-back"
@@ -486,12 +648,48 @@ export default function UserDetailsPage() {
                           Manage Access
                         </Link>
                       )}
+                      {detail.canViewActivity && (
+                        <Link
+                          className="iam-back"
+                          to={
+                            "/iam/activity?target=" +
+                            encodeURIComponent(detail.accountId)
+                          }
+                        >
+                          View Audit Logs
+                        </Link>
+                      )}
+                      {detail.originalAffiliation && (
+                        <Link className="iam-back" to="/iam/configuration">
+                          Organization Explorer
+                        </Link>
+                      )}
                     </div>
                   </div>
                 </div>
               </div>
             )}
 
+            {profileTabs.map(
+              ([section]) =>
+                activeTab === section &&
+                detail.profile && (
+                  <IdentityProfileDetail
+                    key={id + section}
+                    detail={detail}
+                    section={section}
+                  />
+                ),
+            )}
+            {activeTab === "affiliations" && (
+              <IdentityAffiliations detail={detail} />
+            )}
+            {activeTab === "attributes" && (
+              <UserAttributes key={id} detail={detail} />
+            )}
+            {activeTab === "relationships" && (
+              <IdentityRelationships key={id} detail={detail} />
+            )}
             {activeTab === "access" && (
               <div className="iam-section">
                 <div className="iam-panel-heading">

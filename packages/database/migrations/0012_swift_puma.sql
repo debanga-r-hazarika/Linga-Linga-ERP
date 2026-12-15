@@ -1,0 +1,2 @@
+ALTER TABLE "iam_batch" DROP CONSTRAINT "iam_batch_status";--> statement-breakpoint
+ALTER TABLE "iam_batch" ADD CONSTRAINT "iam_batch_status" CHECK ("iam_batch"."status" in ('ready','processing','completed','completed_with_errors','interrupted','canceled'));
