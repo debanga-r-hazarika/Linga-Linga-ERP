@@ -120,6 +120,48 @@
       "when": 1797262879247,
       "tag": "0016_perpetual_magdalene",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797309178631,
+      "tag": "0017_wise_mephistopheles",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797317912575,
+      "tag": "0018_past_firebird",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797318673510,
+      "tag": "0019_damp_human_cannonball",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797319228382,
+      "tag": "0020_remarkable_jubilee",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797333518072,
+      "tag": "0021_complex_nitro",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797365738186,
+      "tag": "0022_gorgeous_whizzer",
+      "breakpoints": true
     }
   ]
 }

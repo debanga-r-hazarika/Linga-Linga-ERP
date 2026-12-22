@@ -14,6 +14,20 @@ export const testPermissions = {
   exam: "fixture.exam.review",
 };
 
+export async function seedEligibleWard(fixture, reference) {
+  const id = randomUUID();
+  await fixture.query(
+    "insert into auth_user(id,name,email,username) values ($1,'Ward Fixture',$1||'@identity.invalid',$2)",
+    [id, "ward-" + id.slice(0, 16)],
+  );
+  await fixture.query("insert into iam_person(id) values ($1)", [id]);
+  await fixture.query(
+    "insert into institutional_identity (id,user_id,person_id,institutional_reference,display_name,category,revision,must_change_password) values ($1,$1,$1,$2,'Ward Fixture','student',$1,false)",
+    [id, reference],
+  );
+  return { id, reference, kind: "guardian" };
+}
+
 export async function accessTest(port) {
   const fixture = await userManagementTest(port, (original) => {
     const modules = new Map(original.entitlements);

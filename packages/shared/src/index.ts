@@ -112,6 +112,14 @@ export function identityProfileFields(
   };
 }
 
+export function bulkOnboardingProfileFields(category: IdentityCategory) {
+  return Object.fromEntries(
+    Object.values(identityProfileFields(category))
+      .flatMap((section) => Object.entries(section))
+      .filter(([, [, , sensitive]]) => !sensitive),
+  ) as Record<string, ProfileField>;
+}
+
 export type IdentityProfile = Record<string, string>;
 
 export const attributeTypes = [
@@ -213,3 +221,63 @@ export const bulkInputColumns = {
   import("./bulk.js").BulkOperation,
   readonly string[]
 >;
+
+export const bulkIdentitySources = [
+  { id: "excel", label: "Excel workbook", available: true },
+  { id: "csv", label: "CSV file", available: true },
+  { id: "grid", label: "Manual grid or clipboard", available: true },
+  { id: "directory", label: "Central Directory selection", available: true },
+  { id: "draft", label: "Saved draft", available: true },
+  {
+    id: "previous-operation",
+    label: "Eligible previous operation records",
+    available: true,
+  },
+  {
+    id: "configuration",
+    label: "Reusable operation configuration",
+    available: true,
+  },
+  { id: "admissions-crm", label: "Admissions CRM", available: false },
+  { id: "asr-portal", label: "ASR Portal", available: false },
+] as const;
+
+export type FutureIdentitySource = "admissions-crm" | "asr-portal";
+
+export type IdentitySourceReference = {
+  source: FutureIdentitySource;
+  recordId: string;
+  revision: string;
+};
+
+export type IdentitySourceRecord = IdentitySourceReference & {
+  category: IdentityCategory;
+  eligibility: "approved" | "ineligible" | "stale" | "already-provisioned";
+  attributes: Readonly<Record<string, AttributeValue>>;
+};
+
+export type IdentityProvisioningResult = {
+  reference: IdentitySourceReference;
+  idempotencyKey: string;
+} & (
+  | { status: "succeeded"; accountId: string; universityId: string }
+  | { status: "failed"; code: string; retryable: boolean }
+);
+
+export const bulkTextTransforms = [
+  "preserve",
+  "trim",
+  "uppercase",
+  "lowercase",
+] as const;
+export type BulkTextTransform = (typeof bulkTextTransforms)[number];
+
+export function applyBulkTextTransform(
+  value: string,
+  transform: BulkTextTransform,
+) {
+  if (transform === "trim") return value.trim();
+  if (transform === "uppercase") return value.trim().toUpperCase();
+  if (transform === "lowercase") return value.trim().toLowerCase();
+  return value;
+}

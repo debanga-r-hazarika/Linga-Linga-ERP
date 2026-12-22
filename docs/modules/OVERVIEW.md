@@ -33,3 +33,5 @@ These relationships identify shared concepts; they do not prescribe detailed int
 ## Identity and workspace distinctions
 
 The five institutional account categories are **Staff, Faculty, Executive, Student and Parent**. One person can hold multiple institutional responsibilities or access profiles under one professional account and can have separate accounts where needed. Each account has its own credentials, lifecycle, sessions and effective access. HOD is an institutional responsibility. Workspace content depends on the signed-in account's category and assigned access.
+
+Bulk Operations Studio uses the existing IAM entitlement, batch and credential services. Its [future identity source contract](IAM_IDENTITY_SOURCE_ADAPTER.md) defines the integration boundary for Admissions CRM and ASR Portal.

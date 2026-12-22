@@ -1,13 +1,15 @@
 import { BadRequestException } from "@nestjs/common";
 import type {
   BulkFilters,
+  BulkImportMapping,
   BulkOperation,
   BulkSelection,
   BulkSettings,
+  BulkWard,
   IdentityCategory,
   ResourceScope,
 } from "@great/shared";
-import { identityProfileFields } from "@great/shared";
+import { bulkTextTransforms, bulkOnboardingProfileFields } from "@great/shared";
 import { categories } from "./catalogue.js";
 import type { IamMutation } from "./authority.js";
 import { maxBulkRows } from "./bulk-workbook.js";
@@ -25,6 +27,12 @@ export const bulkOperations = {
 
 export type BulkInput = {
   reference: string;
+  correctionCells?: string[];
+  issueMessage?: string;
+  wards?: ResolvedWard[];
+  additionalUnits?: { id: string; revision: string }[];
+  reportingAccount?: { id: string; revision: string };
+  existingPersonAccount?: { id: string; reference: string };
   accountId?: string;
   category?: IdentityCategory;
   revision?: string;
@@ -39,6 +47,7 @@ export type BulkInput = {
   previousFullName?: string;
   removalProfileName?: string;
   resetPassword?: boolean;
+  combinedLifecycle?: BulkSettings["combinedLifecycle"];
   operationOverrides?: import("./bulk-workbook.js").WorkbookRow["operation"];
   attributes?: Record<string, import("@great/shared").AttributeValue | null>;
   attributeCells?: Record<string, string>;
@@ -52,10 +61,47 @@ export type BulkInput = {
   profileRevision?: string;
   assignmentId?: string;
   assignmentState?: string;
+  revocationKind?: "direct" | "assistant" | "temporary";
+  assistantId?: string;
   scope?: ResourceScope;
   startsAt?: string;
   expiresAt?: string;
 };
+
+export type ResolvedWard = BulkWard & { accountId: string; revision: string };
+
+export function wardSettings(value: unknown): BulkWard[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 20)
+    throw new BadRequestException(
+      "Select up to 20 existing students per parent.",
+    );
+  const items = value.map((raw): BulkWard => {
+    const item = asObject(raw);
+    const reference = bounded(item.reference, 128);
+    const kind = item.kind;
+    let expiresAt = bounded(item.expiresAt, 50);
+    try {
+      if (expiresAt) expiresAt = dateValue(expiresAt);
+    } catch {
+      throw new BadRequestException(
+        "Enter a valid ward relationship expiration.",
+      );
+    }
+    if (
+      !reference ||
+      (kind !== "parent" && kind !== "guardian") ||
+      (expiresAt && new Date(expiresAt) <= new Date())
+    )
+      throw new BadRequestException(
+        "Enter an existing student's University ID, relationship type and any future expiry.",
+      );
+    return { reference, kind, expiresAt };
+  });
+  if (items.length !== new Set(items.map(({ reference }) => reference)).size)
+    throw new BadRequestException("Select each student only once.");
+  return items;
+}
 
 export const credentialOperation = (operation: BulkOperation) =>
   operation === "create" || operation === "reset";
@@ -64,10 +110,20 @@ export const ultraProfile = (profile?: string) =>
 export const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 export const rowMessages = {
   cell_type: "Use plain text cells. Enter dates as ISO 8601 timestamps.",
+  incompatible_actions:
+    "Separate lifecycle changes from access grants, revocations or credential changes.",
+  existing_parent:
+    "A Parent account already exists for this verified person. Use Update Users to add wards.",
+  draft_exclusion:
+    "Excluded in data preparation. Restore the record in the saved draft and review again.",
+  demonstration:
+    "Remove the demonstration row and enter a real authorized record.",
   invalid_reference: "Enter an institutional ID as text.",
   invalid_attributes:
     "Review required custom fields, allowed values and import permissions.",
   invalid_name: "Enter a full name with 2–120 characters.",
+  invalid_relationship:
+    "Choose at least one authorized active student with a valid ward relationship.",
   invalid_affiliation:
     "Choose an authorized active affiliation and original year required by the ID convention.",
   invalid_username: "Enter a username with 3–32 permitted characters.",
@@ -87,6 +143,19 @@ export const rowMessages = {
   interrupted: "Processing stopped before this record was applied.",
 } as const;
 export type RowCode = keyof typeof rowMessages;
+
+export const correctableRowCodes = new Set<RowCode>([
+  "cell_type",
+  "invalid_reference",
+  "invalid_name",
+  "invalid_affiliation",
+  "invalid_username",
+  "invalid_password",
+  "duplicate",
+  "collision",
+  "invalid_scope",
+  "invalid_assignment",
+]);
 
 export type BulkWarning = { code: "shared_temporary_password"; rows: number[] };
 
@@ -155,7 +224,7 @@ export function bulkSettings(value: unknown): BulkSettings {
       throw new BadRequestException(
         "Choose an onboarding category for common identity fields.",
       );
-    const supported = identityProfileFields(category).institutional;
+    const supported = bulkOnboardingProfileFields(category);
     const entries = Object.entries(asObject(body.commonProfile));
     if (
       entries.length > 20 ||
@@ -177,12 +246,102 @@ export function bulkSettings(value: unknown): BulkSettings {
       ),
     );
   }
+  let additionalUnitCodes: string[] | undefined;
+  if (body.additionalUnitCodes !== undefined) {
+    if (
+      operation !== "create" ||
+      !Array.isArray(body.additionalUnitCodes) ||
+      body.additionalUnitCodes.length > 20
+    )
+      throw new BadRequestException(
+        "Choose up to 20 additional affiliations for onboarding.",
+      );
+    additionalUnitCodes = [
+      ...new Set(
+        body.additionalUnitCodes
+          .map((code) => bounded(code, 32)?.toUpperCase())
+          .filter((code): code is string => Boolean(code)),
+      ),
+    ];
+  }
+  const reportingReference =
+    operation === "create" ? bounded(body.reportingReference, 128) : undefined;
+  if (reportingReference && (category === "student" || category === "parent"))
+    throw new BadRequestException(
+      "Reporting relationships apply to Staff, Faculty and Executive accounts.",
+    );
+  let grants: BulkSettings["grants"];
+  if (body.grants !== undefined) {
+    if (
+      operation !== "grant" ||
+      !Array.isArray(body.grants) ||
+      body.grants.length > 20
+    )
+      throw new BadRequestException(
+        "Choose up to 20 common access configurations.",
+      );
+    grants = body.grants.map((item) => {
+      const entry = asObject(item);
+      const profileId = bounded(entry.profileId, 128);
+      const scope = bounded(entry.scope, 256);
+      if (!profileId || !scope || !scopeValue(scope))
+        throw new BadRequestException(
+          "Select a profile and a valid scope for each access configuration.",
+        );
+      return {
+        profileId,
+        scope,
+        startsAt: bounded(entry.startsAt, 50),
+        expiresAt: bounded(entry.expiresAt, 50),
+      };
+    });
+  }
+  const combinedLifecycle = body.combinedLifecycle ?? undefined;
+  if (
+    combinedLifecycle !== undefined &&
+    (operation !== "update" ||
+      (combinedLifecycle !== "suspend" &&
+        combinedLifecycle !== "reactivate" &&
+        combinedLifecycle !== "deactivate"))
+  )
+    throw new BadRequestException(
+      "Choose one supported combined lifecycle action.",
+    );
+  const lifecycle =
+    operation === "suspend" ||
+    operation === "reactivate" ||
+    operation === "deactivate";
+  const reasonCode =
+    lifecycle || combinedLifecycle
+      ? (body.reasonCode ?? "operator_request")
+      : undefined;
+  if (
+    reasonCode !== undefined &&
+    reasonCode !== "operator_request" &&
+    reasonCode !== "institutional_change" &&
+    reasonCode !== "access_review"
+  )
+    throw new BadRequestException("Choose a supported lifecycle reason.");
   return {
     operation,
+    additionalUnitCodes,
+    reportingReference,
+    grants,
+    revokeAllDirect:
+      operation === "revoke" && body.revokeAllDirect === true
+        ? true
+        : undefined,
+    combinedLifecycle,
     category,
+    reasonCode,
     organizationCode,
     originalYear,
     commonProfile,
+    wards:
+      (operation === "create" || operation === "update") &&
+      category === "parent"
+        ? wardSettings(body.wards)
+        : undefined,
     affiliationUnitId,
     removeProfileId:
       operation === "update" ? bounded(body.removeProfileId, 128) : undefined,
@@ -294,4 +453,57 @@ export function dateValue(value: string) {
   if (midnight.toISOString().slice(0, 10) !== calendarDate)
     throw new Error("Invalid date");
   return new Date(value).toISOString();
+}
+
+export function importMapping(value: unknown): BulkImportMapping {
+  const mapping = asObject(value ?? {});
+  const mappingList = (value: unknown, max: number) =>
+    Array.isArray(value) &&
+    value.length <= max &&
+    value.every(
+      (column) => Number.isInteger(column) && column >= 0 && column <= 26,
+    )
+      ? (value as number[])
+      : undefined;
+  const mappingFields = (value: unknown) =>
+    Object.fromEntries(
+      Object.entries(asObject(value ?? {}))
+        .filter((entry): entry is [string, number] => {
+          const [key, index] = entry;
+          return (
+            /^[a-zA-Z][a-zA-Z0-9_]{1,47}$/u.test(key) &&
+            typeof index === "number" &&
+            Number.isInteger(index) &&
+            index > 0 &&
+            index <= 26
+          );
+        })
+        .slice(0, 20),
+    );
+  return {
+    columns: mappingList(mapping.columns, 6),
+    transforms:
+      Array.isArray(mapping.transforms) &&
+      mapping.transforms.length <= 6 &&
+      mapping.transforms.every((transform) =>
+        bulkTextTransforms.includes(transform),
+      )
+        ? mapping.transforms
+        : undefined,
+    wards: mappingList(mapping.wards, 3),
+    existingPerson: mappingList([mapping.existingPerson], 1)?.[0],
+    attributes: mappingFields(mapping.attributes),
+    profile: mappingFields(mapping.profile),
+    overrides: mappingFields(mapping.overrides),
+    reset: mappingList([mapping.reset], 1)?.[0],
+    headerRow:
+      Number.isInteger(mapping.headerRow) &&
+      Number(mapping.headerRow) >= 0 &&
+      Number(mapping.headerRow) <= 50
+        ? Number(mapping.headerRow)
+        : 1,
+    delimiter: [",", ";", "\t"].includes(mapping.delimiter as string)
+      ? String(mapping.delimiter)
+      : "",
+  };
 }

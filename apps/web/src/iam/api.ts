@@ -34,6 +34,8 @@ export const actionLabels: Record<UserAction, string> = {
   suspend: "Suspend User",
   reactivate: "Reactivate User",
   deactivate: "Deactivate User",
+  hide: "Hide from directory",
+  unhide: "Unhide from directory",
 };
 export const userRoot = "/iam/users";
 export const userHref = (id: string) => userRoot + "/" + encodeURIComponent(id);

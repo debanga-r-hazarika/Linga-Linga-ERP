@@ -1849,6 +1849,12 @@ function AccountAccess({ id }: { id: string }) {
               <span>Access is specific to this institutional account.</span>
               {data.superuser && <strong>Protected Superuser authority</strong>}
             </div>
+            {data.account.status !== "active" && (
+              <Feedback tone="warning">
+                This account is currently {data.account.status}. Effective
+                access is inactive until the account is reactivated.
+              </Feedback>
+            )}
             <nav
               className="iam-panel iam-view-nav"
               aria-label="User access views"

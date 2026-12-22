@@ -33,7 +33,7 @@ const xlsx =
 const workbook = {
   type: "string",
   format: "byte",
-  description: "Base64 encoded operation template, up to 700 KB decoded.",
+  description: "Base64 encoded operation template, up to 1.5 MB decoded.",
 };
 const operation = {
   type: "string",
@@ -63,6 +63,8 @@ const batchSchema = {
     createdAt: dateTime,
     completedAt: dateTime,
     expiresAt: dateTime,
+    reviewRevision: text,
+    processingStartedAt: dateTime,
     total: integer,
     ready: integer,
     invalid: integer,
@@ -148,6 +150,109 @@ export class BulkController {
     return this.service.capabilities(request);
   }
 
+  @Get("forms/onboarding/:category")
+  @Header("Cache-Control", "private, no-store")
+  onboardingForm(
+    @Req() request: FastifyRequest,
+    @Param("category") category: string,
+  ) {
+    return this.service.onboardingForm(request, category);
+  }
+
+  @Post("forms/onboarding/:category")
+  @Header("Cache-Control", "private, no-store")
+  saveOnboardingForm(
+    @Req() request: FastifyRequest,
+    @Param("category") category: string,
+    @Body() payload: unknown,
+  ) {
+    return this.service.saveOnboardingForm(request, category, payload);
+  }
+
+  @Get("mapping-templates")
+  @Header("Cache-Control", "private, no-store")
+  mappingTemplates(
+    @Req() request: FastifyRequest,
+    @Query() query: Record<string, string>,
+  ) {
+    return this.service.mappingTemplates(
+      request,
+      query.operation,
+      query.category,
+    );
+  }
+
+  @Post("mapping-templates")
+  @Header("Cache-Control", "private, no-store")
+  saveMappingTemplate(
+    @Req() request: FastifyRequest,
+    @Body() payload: unknown,
+  ) {
+    return this.service.saveMappingTemplate(request, payload);
+  }
+
+  @Delete("mapping-templates/:id")
+  @HttpCode(204)
+  deleteMappingTemplate(
+    @Req() request: FastifyRequest,
+    @Param("id") id: string,
+    @Query() query: Record<string, string>,
+  ) {
+    return this.service.deleteMappingTemplate(request, id, query);
+  }
+
+  @Get("drafts")
+  @Header("Cache-Control", "private, no-store")
+  drafts(@Req() request: FastifyRequest) {
+    return this.service.drafts(request);
+  }
+
+  @Get("drafts/:id")
+  @Header("Cache-Control", "private, no-store")
+  draft(@Req() request: FastifyRequest, @Param("id") id: string) {
+    return this.service.drafts(request, id);
+  }
+
+  @Get("drafts/:id/records")
+  @Header("Cache-Control", "private, no-store")
+  draftGridPage(
+    @Req() request: FastifyRequest,
+    @Param("id") id: string,
+    @Query("page") page?: string,
+  ) {
+    return this.service.draftGridPage(request, id, page);
+  }
+
+  @Patch("drafts/:id/records")
+  @Header("Cache-Control", "private, no-store")
+  saveDraftGridPage(
+    @Req() request: FastifyRequest,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    return this.service.saveDraftGridPage(request, id, body);
+  }
+
+  @Post("drafts/:id")
+  @Header("Cache-Control", "private, no-store")
+  saveDraft(
+    @Req() request: FastifyRequest,
+    @Param("id") id: string,
+    @Body() payload: unknown,
+  ) {
+    return this.service.saveDraft(request, id, payload);
+  }
+
+  @Delete("drafts/:id")
+  @HttpCode(204)
+  deleteDraft(
+    @Req() request: FastifyRequest,
+    @Param("id") id: string,
+    @Query("revision") revision: string,
+  ) {
+    return this.service.deleteDraft(request, id, revision);
+  }
+
   @Get("presets")
   @Header("Cache-Control", "private, no-store")
   presets(@Req() request: FastifyRequest) {
@@ -181,6 +286,24 @@ export class BulkController {
     @Res() reply: FastifyReply,
   ) {
     const settings = bulkSettings(query);
+    if (query.format === "csv") {
+      const bytes = await this.service.downloadTemplate(
+        request,
+        settings,
+        queryFields(query).fields,
+        queryFields(query).includeReset === "true",
+        queryFields(query).includeOverrides === "true",
+        true,
+      );
+      return reply
+        .header("Cache-Control", "private, no-store")
+        .header(
+          "Content-Disposition",
+          "attachment; filename=iam-" + settings.operation + "-template.csv",
+        )
+        .type("text/csv; charset=utf-8")
+        .send(bytes);
+    }
     return attachment(
       reply,
       await this.service.downloadTemplate(
@@ -189,6 +312,8 @@ export class BulkController {
         queryFields(query).fields,
         queryFields(query).includeReset === "true",
         queryFields(query).includeOverrides === "true",
+        false,
+        query.studio === "true",
       ),
       "iam-" + settings.operation + "-template.xlsx",
     );
@@ -202,6 +327,13 @@ export class BulkController {
   })
   inspect(@Req() request: FastifyRequest, @Body() body: unknown) {
     return this.service.inspectWorkbook(request, body);
+  }
+
+  @Post("prepare-grid-import")
+  @HttpCode(200)
+  @Header("Cache-Control", "private, no-store")
+  prepareGridImport(@Req() request: FastifyRequest, @Body() payload: unknown) {
+    return this.service.prepareGridImport(request, payload);
   }
 
   @Post("preview")
@@ -297,6 +429,16 @@ export class BulkController {
     return this.service.details(request, id);
   }
 
+  @Get("batches/:id/reuse-targets")
+  @Header("Cache-Control", "private, no-store")
+  reuseTargets(
+    @Req() request: FastifyRequest,
+    @Param("id") id: string,
+    @Query("operation") operation: string,
+  ) {
+    return this.service.reuseTargets(request, id, operation);
+  }
+
   @Get("batches/:id/rows")
   @ApiQuery({ name: "status", enum: rowStatus, required: false })
   @ApiQuery({ name: "code", type: String, required: false })
@@ -324,8 +466,10 @@ export class BulkController {
     @Req() request: FastifyRequest,
     @Param("id") id: string,
     @Query("page") page?: string,
+    @Query("status") status?: string,
+    @Query("search") search?: string,
   ) {
-    return this.service.batchImpact(request, id, page);
+    return this.service.batchImpact(request, id, page, status, search);
   }
 
   @Patch("batches/:id/rows/:number")
@@ -346,6 +490,35 @@ export class BulkController {
       Number(number),
       obj.excluded === true,
     );
+  }
+
+  @Get("batches/:id/rows/:number/correction")
+  @Header("Cache-Control", "private, no-store")
+  correctionCells(
+    @Req() request: FastifyRequest,
+    @Param("id") id: string,
+    @Param("number") number: string,
+  ) {
+    return this.service.correctionCells(request, id, Number(number));
+  }
+
+  @Post("batches/:id/rows/correct")
+  correctRowsInPlace(
+    @Req() request: FastifyRequest,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    return this.service.correctRowsInPlace(request, id, body);
+  }
+
+  @Get("batches/:id/rows/:number/identity-impact")
+  @Header("Cache-Control", "private, no-store")
+  identityImpact(
+    @Req() request: FastifyRequest,
+    @Param("id") id: string,
+    @Param("number") number: string,
+  ) {
+    return this.service.identityImpact(request, id, Number(number));
   }
 
   @Get("batches/:id/rows/:number/impact")

@@ -139,6 +139,9 @@ export const identity = pgTable(
       .notNull()
       .default(false),
     synthetic: boolean().notNull().default(false),
+    hiddenFromDirectory: boolean("hidden_from_directory")
+      .notNull()
+      .default(false),
     originalOrganizationId: uuid("original_organization_id").references(
       (): AnyPgColumn => organizationalUnit.id,
     ),
@@ -163,6 +166,7 @@ export const organizationalUnit = pgTable(
     code: text().notNull(),
     shortName: text("short_name").notNull(),
     unitType: text("unit_type").notNull(),
+    customType: text("custom_type"),
     parentId: uuid("parent_id").references(
       (): AnyPgColumn => organizationalUnit.id,
     ),
@@ -190,7 +194,11 @@ export const organizationalUnit = pgTable(
     ),
     check(
       "iam_organization_type",
-      sql`${t.unitType} in ('institution','school','academic_department','programme','administrative_department','administrative_unit','executive_office','other')`,
+      sql`${t.unitType} in ('institution','administrative_department','school','programme','executive_office','other')`,
+    ),
+    check(
+      "iam_organization_custom_type",
+      sql`${t.unitType} <> 'other' or (${t.customType} is not null and btrim(${t.customType}) <> '')`,
     ),
     check(
       "iam_organization_categories",
@@ -600,6 +608,46 @@ export const iamBulkPreset = pgTable(
   (t) => [unique().on(t.ownerId, t.name)],
 );
 
+export const iamBulkImportMapping = pgTable(
+  "iam_bulk_import_mapping",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => identity.userId),
+    operation: text().notNull(),
+    category: category("category"),
+    name: text().notNull(),
+    mapping: jsonb().notNull(),
+    revision: uuid().notNull().defaultRandom(),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+  },
+  (t) => [index().on(t.ownerId, t.operation, t.category)],
+);
+
+export const iamBulkOnboardingForm = pgTable("iam_bulk_onboarding_form", {
+  category: category("category").primaryKey(),
+  revision: uuid().notNull(),
+  fields: jsonb().notNull(),
+  updatedAt: time("updated_at").notNull().defaultNow(),
+});
+
+export const iamBulkDraft = pgTable(
+  "iam_bulk_draft",
+  {
+    id: uuid().primaryKey(),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => identity.userId),
+    operation: text().notNull(),
+    name: text().notNull(),
+    revision: uuid().notNull(),
+    data: jsonb().notNull(),
+    updatedAt: time("updated_at").notNull().defaultNow(),
+  },
+  (t) => [index().on(t.ownerId, t.updatedAt)],
+);
+
 export const iamBatch = pgTable(
   "iam_batch",
   {
@@ -656,4 +704,22 @@ export const iamBatchRow = pgTable(
       sql`${t.status} in ('ready','invalid','skipped','succeeded','failed')`,
     ),
   ],
+);
+
+export const systemInstallation = pgTable(
+  "system_installation",
+  {
+    id: boolean().primaryKey().default(true),
+    bootstrapClosed: boolean("bootstrap_closed").notNull().default(false),
+    initializedAt: time("initialized_at").notNull().defaultNow(),
+    initializedByAccountId: text("initialized_by_account_id").references(
+      () => identity.userId,
+      { onDelete: "set null" },
+    ),
+    institutionName: text("institution_name"),
+    institutionShortName: text("institution_short_name"),
+    timeZone: text("time_zone"),
+    locale: text("locale"),
+  },
+  (t) => [check("system_installation_singleton", sql`${t.id} = true`)],
 );

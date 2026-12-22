@@ -682,7 +682,7 @@ export class AccessAssignmentsService {
     );
   }
 
-  private async endAssistant(
+  private async authorizeAssistantEnd(
     tx: DatabaseTransaction,
     authority: AdministrativeAuthority,
     id: string,
@@ -709,6 +709,15 @@ export class AccessAssignmentsService {
     if (target.privileged && !authority.actor.superuser) return deny();
     authority.assertCategory("iam.assistant.manage", target.category);
     await authority.assertRevocation(row.relationship.assignmentId);
+    return row.relationship;
+  }
+
+  private async endAssistant(
+    tx: DatabaseTransaction,
+    authority: AdministrativeAuthority,
+    id: string,
+  ) {
+    const relationship = await this.authorizeAssistantEnd(tx, authority, id);
     const now = new Date();
     await tx
       .update(assistantRelationship)
@@ -719,11 +728,11 @@ export class AccessAssignmentsService {
       .set({ revokedAt: now })
       .where(
         and(
-          eq(accessAssignment.id, row.relationship.assignmentId),
+          eq(accessAssignment.id, relationship.assignmentId),
           sql`${accessAssignment.revokedAt} is null`,
         ),
       );
-    return row.relationship;
+    return relationship;
   }
 
   endResponsibility(request: FastifyRequest, id: string) {
@@ -902,7 +911,11 @@ export class AccessAssignmentsService {
     );
   }
 
-  endAssistantRelationship(request: FastifyRequest, id: string) {
+  endAssistantRelationship(
+    request: FastifyRequest,
+    id: string,
+    bulk?: BulkMutation,
+  ) {
     return this.auth.mutate(
       request,
       "iam.assistant.manage",
@@ -918,6 +931,8 @@ export class AccessAssignmentsService {
           },
         };
       },
+      "administrative",
+      bulk,
     );
   }
 
@@ -1147,7 +1162,7 @@ export class AccessAssignmentsService {
     );
   }
 
-  revokeTemporary(request: FastifyRequest, id: string) {
+  revokeTemporary(request: FastifyRequest, id: string, bulk?: BulkMutation) {
     uuid(id);
     return this.auth.mutate(
       request,
@@ -1189,7 +1204,44 @@ export class AccessAssignmentsService {
         };
       },
       "own-delegation",
+      bulk,
     );
+  }
+
+  async reviewBulkRevocation(
+    tx: DatabaseTransaction,
+    authority: AdministrativeAuthority,
+    assignmentId: string,
+  ) {
+    const assignment = await authority.assertRevocation(assignmentId);
+    if (
+      assignment.revokedAt ||
+      (assignment.expiresAt && assignment.expiresAt <= new Date())
+    )
+      throw new ConflictException("Choose a current or scheduled assignment.");
+    if (assignment.sourceAssignmentId) {
+      const target = await authority.target(assignment.accountId);
+      authority.assertCategory("iam.delegation.manage", target.category);
+      return { kind: "temporary" as const, assignment };
+    }
+    const [assistant] = await tx
+      .select({ id: assistantRelationship.id })
+      .from(assistantRelationship)
+      .where(
+        and(
+          eq(assistantRelationship.assignmentId, assignmentId),
+          sql`${assistantRelationship.endedAt} is null`,
+        ),
+      );
+    if (assistant) {
+      await this.authorizeAssistantEnd(tx, authority, assistant.id);
+      return {
+        kind: "assistant" as const,
+        assistantId: assistant.id,
+        assignment,
+      };
+    }
+    return { kind: "direct" as const, assignment };
   }
 
   async landscape(
@@ -1217,7 +1269,7 @@ export class AccessAssignmentsService {
     }>(sql`
       with scoped as (
         select a.id::text, a.account_id as "accountId", i.display_name as "fullName", u.username,
-          i.institutional_reference as "institutionalReference", i.category,
+          i.institutional_reference as "institutionalReference", i.category, i.state as "accountStatus",
           p.id as "profileId", p.name as "profileName", p.policy as "profilePolicy",
           case when a.source_assignment_id is not null then 'temporary'
             when ar.id is not null then 'assistant' else 'direct' end as "sourceType",

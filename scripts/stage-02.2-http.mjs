@@ -127,7 +127,13 @@ try {
       .json()
       .users.every((row) => ["staff", "student"].includes(row.category)),
   );
-  assert.equal(accessible.json().count, 3);
+  assert.deepEqual(
+    accessible
+      .json()
+      .users.map(({ accountId }) => accountId)
+      .sort(),
+    [ids.get("staff.demo"), ids.get("student.demo")].sort(),
+  );
   assert.equal((await get("?category=parent", analyst)).json().count, 0);
   assert.deepEqual((await get("", viewer)).json().createCategories, []);
   assert.equal(

@@ -70,6 +70,9 @@ const actionDescriptions = {
     "The user can sign in again. They’ll start a new session, and revoked or expired access stays revoked.",
   deactivate:
     "The user will be signed out and their access assignments will be revoked. Their institutional record and activity will be retained.",
+  hide: "This user will be hidden from the default Central Directory list. Authorized operators can still view and unhide them by enabling Show hidden users.",
+  unhide:
+    "This user will become visible in the default Central Directory list again.",
 };
 
 const nextNotice: Record<UserAction, string> = {
@@ -78,6 +81,8 @@ const nextNotice: Record<UserAction, string> = {
   suspend: "User suspended.",
   reactivate: "User reactivated.",
   deactivate: "User deactivated.",
+  hide: "User hidden from directory.",
+  unhide: "User is now visible in directory.",
 };
 
 const historyLabels: Record<string, string> = {
@@ -155,6 +160,10 @@ function AccountAction({
         return;
       }
       body = { revision: detail.revision, password, confirmPassword };
+    } else if (action === "hide" || action === "unhide") {
+      method = "PATCH";
+      path += "/visibility";
+      body = { revision: detail.revision, hidden: action === "hide" };
     } else {
       path += "/lifecycle";
       body = {
@@ -259,7 +268,7 @@ function AccountAction({
           </>
         ) : action === "reset" ? (
           <TemporaryPasswordFields errors={errors} />
-        ) : (
+        ) : action === "hide" || action === "unhide" ? null : (
           <>
             <div className="iam-subpanel">
               <strong>Lifecycle transition impact</strong>

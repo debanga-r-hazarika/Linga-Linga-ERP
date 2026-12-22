@@ -24,6 +24,8 @@ import {
   OrganizationService,
 } from "./iam/organization.js";
 import { BulkService } from "./iam/bulk.js";
+import { SetupController } from "./setup/setup.controller.js";
+import { SetupService } from "./setup/setup.service.js";
 @Injectable()
 export class DatabaseService implements OnApplicationShutdown {
   readonly connection = createDatabase(process.env.DATABASE_URL!);
@@ -61,6 +63,7 @@ export class HealthController {
     IdentityAttributeController,
     OrganizationController,
     UniversityIdController,
+    SetupController,
   ],
   providers: [
     DatabaseService,
@@ -135,6 +138,12 @@ export class HealthController {
         database: DatabaseService,
         authorization: AuthorizationService,
       ) => new AccessAssignmentsService(database.connection.db, authorization),
+    },
+    {
+      provide: SetupService,
+      inject: [DatabaseService],
+      useFactory: (database: DatabaseService) =>
+        new SetupService(database.connection.db),
     },
   ],
   exports: [AuthorizationService],

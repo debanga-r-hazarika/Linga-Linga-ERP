@@ -1,4 +1,10 @@
-import type { BulkOperation, IdentityCategory } from "@great/shared";
+import type { BulkTextTransform } from "@great/shared";
+import type {
+  BulkOperation,
+  BulkSelection,
+  IdentityCategory,
+  BulkGrantConfiguration,
+} from "@great/shared";
 
 export const formCodes: Record<BulkOperation, string> = {
   create: "FRM-BULK-USR-01",
@@ -13,6 +19,31 @@ export const formCodes: Record<BulkOperation, string> = {
 
 export type BulkFormDraftData = {
   category: IdentityCategory | "";
+  reasonCode?: string;
+  combinedLifecycle?: string;
+  combined?: boolean;
+  grants?: BulkGrantConfiguration[];
+  revokeAllDirect?: boolean;
+  formRevision?: string;
+  wardIds?: string;
+  wardKind?: "parent" | "guardian";
+  wardExpiry?: string;
+  sourceName?: string;
+  reportingReference?: string;
+  additionalUnits?: string;
+  selection?: BulkSelection;
+  mapping?: {
+    columns?: number[];
+    transforms?: BulkTextTransform[];
+    wards?: number[];
+    existingPerson?: number;
+    attributes?: Record<string, number>;
+    profile?: Record<string, number>;
+    overrides?: Record<string, number>;
+    reset?: number;
+    headerRow?: number;
+    delimiter?: string;
+  };
   commonUnit: string;
   commonYear: string;
   commonProfile: Record<string, string>;
@@ -32,56 +63,52 @@ export type BulkFormDraftData = {
   gridMode: boolean;
   columnMode: boolean;
   grid: string[][];
+  gridFields?: string[];
+  excludedRows?: number[];
 };
 
 export type BulkFormDraft = {
   id: string;
-  formCode: string;
+  name: string;
+  revision: string;
   operation: BulkOperation;
   updatedAt: string;
   data: BulkFormDraftData;
 };
 
-const storageKey = "iam_bulk_form_drafts_v1";
+export function createDraftId() {
+  return crypto.randomUUID();
+}
 
-export function listBulkDrafts(): BulkFormDraft[] {
+export function redactLegacyDraftCredentials() {
+  const key = "iam_bulk_form_drafts_v1";
   try {
-    const raw = window.localStorage.getItem(storageKey);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as BulkFormDraft[]) : [];
+    const raw = localStorage.getItem(key);
+    if (!raw) return;
+    const data: unknown = JSON.parse(raw);
+    if (!Array.isArray(data)) return;
+    let updated = false;
+    for (const draft of data) {
+      const index =
+        draft?.operation === "create"
+          ? 3
+          : draft?.operation === "reset"
+            ? 1
+            : -1;
+      if (index < 0 || !Array.isArray(draft?.data?.grid)) continue;
+      for (const row of draft.data.grid) {
+        if (
+          Array.isArray(row) &&
+          typeof row[index] === "string" &&
+          row[index]
+        ) {
+          row[index] = "";
+          updated = true;
+        }
+      }
+    }
+    if (updated) localStorage.setItem(key, JSON.stringify(data));
   } catch {
-    return [];
+    // Restricted browser storage does not affect server drafts.
   }
-}
-
-export function getBulkDraft(id: string): BulkFormDraft | undefined {
-  return listBulkDrafts().find((item) => item.id === id);
-}
-
-export function createDraftId(operation: BulkOperation) {
-  const code = formCodes[operation].replace("FRM-BULK-", "DRF-");
-  const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
-  return `${code}-${suffix}`;
-}
-
-export function saveBulkDraft(draft: BulkFormDraft) {
-  const existing = listBulkDrafts().filter((item) => item.id !== draft.id);
-  const next = [draft, ...existing].slice(0, 20);
-  try {
-    window.localStorage.setItem(storageKey, JSON.stringify(next));
-  } catch {
-    // Ignore storage quota errors in restricted environments.
-  }
-  return next;
-}
-
-export function deleteBulkDraft(id: string) {
-  const next = listBulkDrafts().filter((item) => item.id !== id);
-  try {
-    window.localStorage.setItem(storageKey, JSON.stringify(next));
-  } catch {
-    // Ignore storage errors.
-  }
-  return next;
 }

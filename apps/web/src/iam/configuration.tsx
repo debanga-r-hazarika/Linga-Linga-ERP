@@ -46,6 +46,7 @@ type Unit = {
   code: string;
   shortName: string;
   unitType: string;
+  customType?: string | null;
   parentId: string | null;
   parentName?: string | null;
   parentCode?: string | null;
@@ -71,15 +72,20 @@ type TreePayload = {
 };
 
 const types: Record<string, string> = {
-  institution: "Institution",
-  school: "School or faculty",
-  academic_department: "Academic department",
-  programme: "Programme",
+  institution: "Institution (Super head)",
   administrative_department: "Administrative department",
-  administrative_unit: "Administrative unit",
+  school: "School / Faculty / Education Dept",
+  programme: "Programme",
   executive_office: "Executive office",
   other: "Other",
 };
+
+function unitTypeLabel(unitType: string, customType?: string | null) {
+  if (unitType === "other" && customType?.trim()) {
+    return `Other (${customType.trim()})`;
+  }
+  return types[unitType] ?? unitType;
+}
 
 const unitTones: Record<
   string,
@@ -87,10 +93,8 @@ const unitTones: Record<
 > = {
   institution: "primary",
   school: "success",
-  academic_department: "warning",
   programme: "warning",
   administrative_department: "neutral",
-  administrative_unit: "neutral",
   executive_office: "primary",
   other: "neutral",
 };
@@ -101,7 +105,6 @@ function unitIcon(unitType: string) {
       return <Landmark size={14} aria-hidden="true" />;
     case "school":
       return <Building2 size={14} aria-hidden="true" />;
-    case "academic_department":
     case "programme":
       return <GraduationCap size={14} aria-hidden="true" />;
     case "executive_office":
@@ -834,6 +837,7 @@ export default function Configuration() {
   const [status, setStatus] = useState("");
   const [parent, setParent] = useState("");
   const [editing, setEditing] = useState<Unit | null | undefined>();
+  const [formUnitType, setFormUnitType] = useState("institution");
   const [search, setSearch] = useState("");
   const [parentSearch, setParentSearch] = useState("");
   const [parentPage, setParentPage] = useState(1);
@@ -862,6 +866,7 @@ export default function Configuration() {
       code: string;
       shortName: string;
       unitType: string;
+      customType?: string;
       parentId?: string;
       description: string;
       applicableCategories: string[];
@@ -1027,7 +1032,7 @@ export default function Configuration() {
     const canvasNodes: GraphCanvasNode[] = mergedTreeNodes.map((node) => ({
       id: node.id,
       label: node.name,
-      subtitle: `${node.code} · ${types[node.unitType] ?? node.unitType} · ${node.identityCount} identities`,
+      subtitle: `${node.code} · ${unitTypeLabel(node.unitType, node.customType)} · ${node.identityCount} identities`,
       badge: node.archivedAt ? "Archived" : `${node.activeChildren} sub`,
       tone: node.archivedAt
         ? "danger"
@@ -1106,6 +1111,7 @@ export default function Configuration() {
     );
     setParentSearch("");
     setParentPage(1);
+    setFormUnitType(unit.unitType);
     setEditing(unit);
   }
 
@@ -1116,6 +1122,7 @@ export default function Configuration() {
       code: node.code,
       shortName: node.shortName,
       unitType: node.unitType,
+      customType: node.customType ?? null,
       parentId: node.parentId,
       parentName:
         mergedTreeNodes.find((n) => n.id === node.parentId)?.name ?? null,
@@ -1132,6 +1139,7 @@ export default function Configuration() {
     setSelectedParent({ id: node.id, name: node.name });
     setParentSearch("");
     setParentPage(1);
+    setFormUnitType("administrative_department");
     setEditing(null);
   }
 
@@ -1168,7 +1176,8 @@ export default function Configuration() {
                   )}
                   <strong>{unit.name}</strong>
                   <span className="iam-muted">
-                    {unit.code} · {types[unit.unitType]} ·{" "}
+                    {unit.code} ·{" "}
+                    {unitTypeLabel(unit.unitType, unit.customType)} ·{" "}
                     {unit.archivedAt ? "Archived" : "Active"}
                   </span>
                 </div>
@@ -1266,11 +1275,21 @@ export default function Configuration() {
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
+    const unitTypeValue = String(fields.get("unitType"));
+    const customTypeValue =
+      unitTypeValue === "other"
+        ? String(fields.get("customType") ?? "").trim()
+        : undefined;
+    if (unitTypeValue === "other" && !customTypeValue) {
+      setError("Specify the organizational unit type.");
+      return;
+    }
     const body = {
       name: String(fields.get("name")),
       code: String(fields.get("code")).toUpperCase(),
       shortName: String(fields.get("shortName")),
-      unitType: String(fields.get("unitType")),
+      unitType: unitTypeValue,
+      ...(customTypeValue ? { customType: customTypeValue } : {}),
       parentId: String(fields.get("parentId")) || undefined,
       description: String(fields.get("description")),
       applicableCategories: fields.getAll("categories").map(String),
@@ -1349,6 +1368,7 @@ export default function Configuration() {
                 setSelectedParent(null);
                 setParentSearch("");
                 setParentPage(1);
+                setFormUnitType("institution");
                 setEditing(null);
               }}
             >
@@ -1612,8 +1632,10 @@ export default function Configuration() {
                     <div className="iam-panel-heading">
                       <div>
                         <small className="iam-muted">
-                          {types[selectedTreeNode.unitType] ??
-                            selectedTreeNode.unitType}
+                          {unitTypeLabel(
+                            selectedTreeNode.unitType,
+                            selectedTreeNode.customType,
+                          )}
                         </small>
                         <h3>{selectedTreeNode.name}</h3>
                       </div>
@@ -1764,7 +1786,9 @@ export default function Configuration() {
                           <td>
                             <code>{unit.code}</code>
                           </td>
-                          <td>{types[unit.unitType]}</td>
+                          <td>
+                            {unitTypeLabel(unit.unitType, unit.customType)}
+                          </td>
                           <td>
                             {unit.parentName ??
                               units.find(
@@ -1890,7 +1914,8 @@ export default function Configuration() {
                 Type
                 <select
                   name="unitType"
-                  defaultValue={editing?.unitType ?? "institution"}
+                  value={formUnitType}
+                  onChange={(event) => setFormUnitType(event.target.value)}
                 >
                   {Object.entries(types).map(([id, label]) => (
                     <option key={id} value={id}>
@@ -1899,6 +1924,18 @@ export default function Configuration() {
                   ))}
                 </select>
               </label>
+              {formUnitType === "other" && (
+                <label className="field">
+                  Specify type
+                  <input
+                    name="customType"
+                    required
+                    maxLength={80}
+                    placeholder="e.g. Research center, Hostel, Library"
+                    defaultValue={editing?.customType ?? ""}
+                  />
+                </label>
+              )}
               <label className="field">
                 Search parent units
                 <input
@@ -2041,8 +2078,18 @@ export default function Configuration() {
                 </tr>
                 <tr>
                   <th scope="row">Type</th>
-                  <td>{types[materialReview.unit.unitType]}</td>
-                  <td>{types[materialReview.body.unitType]}</td>
+                  <td>
+                    {unitTypeLabel(
+                      materialReview.unit.unitType,
+                      materialReview.unit.customType,
+                    )}
+                  </td>
+                  <td>
+                    {unitTypeLabel(
+                      materialReview.body.unitType,
+                      materialReview.body.customType,
+                    )}
+                  </td>
                 </tr>
                 <tr>
                   <th scope="row">Parent</th>
@@ -2146,7 +2193,10 @@ export default function Configuration() {
             <div>
               <dt>Type</dt>
               <dd>
-                {types[inspecting.unit.unitType] ?? inspecting.unit.unitType}
+                {unitTypeLabel(
+                  inspecting.unit.unitType,
+                  inspecting.unit.customType,
+                )}
               </dd>
             </div>
             <div>

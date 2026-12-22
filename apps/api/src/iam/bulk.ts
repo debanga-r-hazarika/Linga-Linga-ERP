@@ -15,10 +15,16 @@ import {
   iamBatch,
   iamBatchRow,
   iamBulkPreset,
+  iamBulkDraft,
+  iamBulkOnboardingForm,
+  iamBulkImportMapping,
   identityAffiliation,
   iamHistory,
   identity,
+  session,
+  responsibility,
   universityIdRule,
+  user,
   organizationalUnit,
   type createDatabase,
   type DatabaseTransaction,
@@ -28,6 +34,8 @@ import type {
   BulkBatch,
   BulkCapabilities,
   BulkOperation,
+  BulkOnboardingForm,
+  BulkFormFieldPreference,
   BulkPage,
   BulkPreset,
   BulkRow,
@@ -36,9 +44,14 @@ import type {
   BulkSettings,
   BulkStatus,
 } from "@great/shared";
-import { bulkInputColumns, identityProfileFields } from "@great/shared";
+import {
+  bulkInputColumns,
+  bulkOnboardingProfileFields,
+  identityProfileFields,
+} from "@great/shared";
 import {
   profilePermissions,
+  identityProfilePatch,
   visibleIdentityProfile,
 } from "./identity-profile.js";
 import {
@@ -63,8 +76,12 @@ import { scopeParts } from "./profile-impact.js";
 import {
   asObject,
   bulkOperations,
+  operationValue,
+  importMapping,
+  categoryValue,
   bulkSettings,
   credentialOperation,
+  correctableRowCodes,
   rowMessages,
   scopeValue,
   selectionValue,
@@ -87,7 +104,10 @@ import {
   readMappedWorkbook,
   inspectWorkbookColumns,
   readGrid,
+  preparedGridFields,
+  gridRecordCells,
   maxBulkRows,
+  parentWardColumns,
   template,
   writeWorkbook,
   writeWorkbookReport,
@@ -207,6 +227,25 @@ class CredentialInputs {
     if (entry) clearTimeout(entry.timer);
     this.entries.delete(id);
   }
+
+  setRow(
+    id: string,
+    rowNumber: number,
+    password?: string,
+    generated?: boolean,
+  ) {
+    let entry = this.entries.get(id);
+    if (!entry) {
+      const timer = setTimeout(() => this.remove(id), reviewMs);
+      timer.unref();
+      entry = { values: new Map(), generated: new Set(), timer };
+      this.entries.set(id, entry);
+    }
+    if (password) entry.values.set(rowNumber, password);
+    else entry.values.delete(rowNumber);
+    if (generated) entry.generated.add(rowNumber);
+    else entry.generated.delete(rowNumber);
+  }
 }
 
 export class BulkService {
@@ -240,10 +279,25 @@ export class BulkService {
 
   async capabilities(request: FastifyRequest): Promise<BulkCapabilities> {
     const actor = await this.auth.authenticatedAccess(request);
+    const operations = (Object.keys(bulkOperations) as BulkOperation[]).filter(
+      (operation) => allowed(actor, operation),
+    );
+    const targetCategories = Object.fromEntries(
+      operations.map((operation) => {
+        const [bulk, action] = bulkOperations[operation];
+        return [
+          operation,
+          actor
+            .iamCategories(bulk)
+            .filter((category) =>
+              actor.iamCategories(action).includes(category),
+            ),
+        ];
+      }),
+    );
     return {
-      operations: (Object.keys(bulkOperations) as BulkOperation[]).filter(
-        (operation) => allowed(actor, operation),
-      ),
+      operations,
+      targetCategories,
       institutionMonitoring: actor.has("iam.bulk.monitor"),
       exportDirectory:
         actor.has("iam.directory.view") && actor.has("iam.export.run"),
@@ -334,6 +388,667 @@ export class BulkService {
     };
   }
 
+  async onboardingForm(
+    request: FastifyRequest,
+    categoryParam: string,
+  ): Promise<BulkOnboardingForm> {
+    const category = categoryValue(categoryParam);
+    if (!category) throw new BadRequestException("Choose a category.");
+    const actor = await this.operator(request, "create", false);
+    if (
+      !bulkOperations.create.every((operation) =>
+        actor.iamCategories(operation).includes(category),
+      )
+    )
+      throw new ForbiddenException("Access denied");
+    const [stored] = await this.db
+      .select()
+      .from(iamBulkOnboardingForm)
+      .where(eq(iamBulkOnboardingForm.category, category));
+    return {
+      category,
+      revision: stored?.revision ?? "default",
+      fields: (stored?.fields ?? []) as BulkFormFieldPreference[],
+      canConfigure: actor
+        .iamCategories("iam.identity-attributes.manage")
+        .includes(category),
+    };
+  }
+
+  async saveOnboardingForm(
+    request: FastifyRequest,
+    categoryParam: string,
+    payload: unknown,
+  ) {
+    const { category } = await this.onboardingForm(request, categoryParam);
+    const body = asObject(payload);
+    if (!Array.isArray(body.fields) || body.fields.length > 20)
+      throw new BadRequestException(
+        "Configure up to 20 optional institutional fields.",
+      );
+    const available = bulkOnboardingProfileFields(category);
+    const fields = body.fields.map((item) => {
+      const { field, hidden, defaultValue, section } = asObject(item);
+      if (
+        typeof field !== "string" ||
+        !Object.hasOwn(available, field) ||
+        available[field]?.[2] ||
+        typeof hidden !== "boolean" ||
+        typeof defaultValue !== "string" ||
+        defaultValue.length > 254 ||
+        (hidden && defaultValue.trim())
+      )
+        throw new BadRequestException(
+          "Choose an optional institutional field. Hidden fields cannot have defaults.",
+        );
+      if (
+        section !== undefined &&
+        section !== "personal" &&
+        section !== "contact" &&
+        section !== "institutional"
+      )
+        throw new BadRequestException("Choose a standard identity section.");
+      return { field, hidden, defaultValue: defaultValue.trim(), section };
+    });
+    if (new Set(fields.map(({ field }) => field)).size !== fields.length)
+      throw new BadRequestException("Configure each field only once.");
+    const revision = randomUUID();
+    await this.auth.mutate(
+      request,
+      "iam.identity-attributes.manage",
+      async (authority, tx) => {
+        authority.assertCategory("iam.identity-attributes.manage", category);
+        identityProfilePatch(
+          Object.fromEntries(
+            fields.map(({ field, defaultValue }) => [field, defaultValue]),
+          ),
+          authority.actor,
+          category,
+        );
+        const result = await (body.revision === "default"
+          ? tx
+              .insert(iamBulkOnboardingForm)
+              .values({ category, fields, revision })
+              .onConflictDoNothing()
+              .returning({ category: iamBulkOnboardingForm.category })
+          : typeof body.revision === "string" && uuidPattern.test(body.revision)
+            ? tx
+                .update(iamBulkOnboardingForm)
+                .set({ fields, revision, updatedAt: new Date() })
+                .where(
+                  and(
+                    eq(iamBulkOnboardingForm.category, category),
+                    eq(iamBulkOnboardingForm.revision, body.revision),
+                  ),
+                )
+                .returning({ category: iamBulkOnboardingForm.category })
+            : []);
+        if (!result.length)
+          throw new ConflictException(
+            "The form changed. Reload it before saving.",
+          );
+        return {
+          result: undefined,
+          history: { changes: { fields: ["identityProfile"] } },
+        };
+      },
+      "administrative",
+    );
+    return { category, fields, revision, canConfigure: true };
+  }
+
+  private async mappingScope(
+    request: FastifyRequest,
+    operation: BulkOperation,
+    rawCategory: unknown,
+    write: boolean,
+  ) {
+    const actor = await this.operator(request, operation, write);
+    const category = categoryValue(rawCategory);
+    if (
+      category &&
+      !bulkOperations[operation].every((permission) =>
+        actor.iamCategories(permission).includes(category),
+      )
+    )
+      throw new ForbiddenException("Access denied");
+    return and(
+      eq(iamBulkImportMapping.ownerId, actor.accountId),
+      eq(iamBulkImportMapping.operation, operation),
+      sql`${iamBulkImportMapping.category} is not distinct from ${category ?? null}::identity_category`,
+    );
+  }
+
+  async mappingTemplates(
+    request: FastifyRequest,
+    rawOperation: unknown,
+    rawCategory: unknown,
+  ) {
+    const scope = await this.mappingScope(
+      request,
+      operationValue(rawOperation),
+      rawCategory,
+      false,
+    );
+    return this.db
+      .select({
+        id: iamBulkImportMapping.id,
+        name: iamBulkImportMapping.name,
+        revision: iamBulkImportMapping.revision,
+        mapping: iamBulkImportMapping.mapping,
+      })
+      .from(iamBulkImportMapping)
+      .where(scope)
+      .orderBy(desc(iamBulkImportMapping.updatedAt))
+      .limit(100);
+  }
+
+  async saveMappingTemplate(request: FastifyRequest, payload: unknown) {
+    const body = asObject(payload);
+    const operation = operationValue(body.operation);
+    const actor = await this.operator(request, operation, true);
+    const scope = await this.mappingScope(
+      request,
+      operation,
+      body.category,
+      true,
+    );
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    if (!name || name.length > 80 || /\p{Cc}/u.test(name))
+      throw new BadRequestException(
+        "Enter a mapping name up to 80 characters.",
+      );
+    const mapping = importMapping(body.mapping);
+    if (mapping.columns?.length !== bulkInputColumns[operation].length)
+      throw new BadRequestException(
+        "Inspect and map the source columns before saving.",
+      );
+    const returning = {
+      id: iamBulkImportMapping.id,
+      name: iamBulkImportMapping.name,
+      revision: iamBulkImportMapping.revision,
+      mapping: iamBulkImportMapping.mapping,
+    };
+    if (body.id === undefined) {
+      const [created] = await this.db
+        .insert(iamBulkImportMapping)
+        .values({
+          ownerId: actor.accountId,
+          operation,
+          category: categoryValue(body.category),
+          name,
+          mapping,
+        })
+        .returning(returning);
+      return created;
+    }
+    if (
+      typeof body.id !== "string" ||
+      !uuidPattern.test(body.id) ||
+      typeof body.revision !== "string" ||
+      !uuidPattern.test(body.revision)
+    )
+      throw unavailable();
+    const [updated] = await this.db
+      .update(iamBulkImportMapping)
+      .set({ name, mapping, revision: randomUUID(), updatedAt: new Date() })
+      .where(
+        and(
+          scope,
+          eq(iamBulkImportMapping.id, body.id),
+          eq(iamBulkImportMapping.revision, body.revision),
+        ),
+      )
+      .returning(returning);
+    if (!updated)
+      throw new ConflictException("Reopen the mapping before editing it.");
+    return updated;
+  }
+
+  async deleteMappingTemplate(
+    request: FastifyRequest,
+    id: string,
+    query: Record<string, string>,
+  ) {
+    if (!uuidPattern.test(id) || !uuidPattern.test(query.revision ?? ""))
+      throw unavailable();
+    const scope = await this.mappingScope(
+      request,
+      operationValue(query.operation),
+      query.category,
+      true,
+    );
+    const [removed] = await this.db
+      .delete(iamBulkImportMapping)
+      .where(
+        and(
+          scope,
+          eq(iamBulkImportMapping.id, id),
+          eq(iamBulkImportMapping.revision, query.revision!),
+        ),
+      )
+      .returning({ id: iamBulkImportMapping.id });
+    if (!removed) throw unavailable();
+  }
+
+  async drafts(
+    request: FastifyRequest,
+    draftId?: string,
+    metadataOnly = false,
+  ) {
+    if (draftId && !uuidPattern.test(draftId)) throw unavailable();
+    const actor = await this.auth.authenticatedAccess(request);
+    const records = await this.db
+      .select({
+        id: iamBulkDraft.id,
+        operation: iamBulkDraft.operation,
+        name: iamBulkDraft.name,
+        revision: iamBulkDraft.revision,
+        updatedAt: iamBulkDraft.updatedAt,
+        data:
+          draftId && !metadataOnly
+            ? iamBulkDraft.data
+            : sql`jsonb_build_object('category', data -> 'category', 'gridFields', coalesce(data -> 'gridFields', '[]'::jsonb))`,
+      })
+      .from(iamBulkDraft)
+      .where(
+        and(
+          eq(iamBulkDraft.ownerId, actor.accountId),
+          draftId ? eq(iamBulkDraft.id, draftId) : undefined,
+          sql`${iamBulkDraft.updatedAt} > now() - interval '30 days'`,
+        ),
+      )
+      .orderBy(desc(iamBulkDraft.updatedAt))
+      .limit(draftId ? 1 : 100);
+    const scoped = records.filter((record) => {
+      const operation = operationValue(record.operation);
+      const category = categoryValue(asObject(record.data).category);
+      return (
+        allowed(actor, operation) &&
+        (!category ||
+          bulkOperations[operation].every((permission) =>
+            actor.iamCategories(permission).includes(category),
+          ))
+      );
+    });
+    if (draftId && !metadataOnly && scoped[0]) {
+      const stored = asObject(scoped[0].data);
+      await this.checkPreparedFields(
+        actor,
+        categoryValue(stored.category),
+        preparedGridFields(stored.gridFields),
+      );
+    }
+    return scoped;
+  }
+
+  private async checkPreparedFields(
+    actor: EffectiveAccess,
+    category: BulkSettings["category"],
+    fields: string[],
+  ) {
+    if (!fields.length) return;
+    if (
+      !category ||
+      !actor.iamCategories("iam.identity.view").includes(category)
+    )
+      throw new ForbiddenException(
+        "Choose an authorized identity category for additional grid fields.",
+      );
+    const standard = bulkOnboardingProfileFields(category);
+    const custom = new Set(
+      readableAttributes(await attributeDefinitions(this.db), actor, category)
+        .filter(
+          ({ sensitive, archived, importable }) =>
+            !sensitive && !archived && importable,
+        )
+        .map(({ key }) => "Attribute: " + key),
+    );
+    if (
+      fields.some((field) =>
+        field.startsWith("Identity: ")
+          ? !Object.hasOwn(standard, field.slice(10))
+          : !custom.has(field),
+      )
+    )
+      throw new ForbiddenException(
+        "One or more prepared fields are unavailable under the current identity form.",
+      );
+  }
+
+  async draftGridPage(request: FastifyRequest, id: string, rawPage?: string) {
+    const [draft] = await this.drafts(request, id, true);
+    if (!draft) throw unavailable();
+    const page = positive(rawPage);
+    const pageSize = 100;
+    const actor = await this.auth.authenticatedAccess(request);
+    const stored = asObject(draft.data);
+    const fields = preparedGridFields(stored.gridFields);
+    await this.checkPreparedFields(
+      actor,
+      categoryValue(stored.category),
+      fields,
+    );
+    const {
+      rows: [data],
+    } = await this.db.execute<{
+      revision: string;
+      total: number;
+      items: string[][];
+      excludedRows: number[];
+    }>(sql`
+      select d.revision, jsonb_array_length(coalesce(d.data->'grid', '[]'::jsonb)) as total,
+        coalesce((
+          select jsonb_agg(entries.value order by entries.ordinality) from (
+            select * from jsonb_array_elements(coalesce(d.data->'grid', '[]'::jsonb)) with ordinality
+            where ordinality > ${(page - 1) * pageSize} order by ordinality limit ${pageSize}
+          ) entries
+        ), '[]'::jsonb) as items,
+        coalesce((select jsonb_agg(value::integer - ${(page - 1) * pageSize}::integer)
+          from jsonb_array_elements_text(coalesce(d.data->'excludedRows', '[]'::jsonb))
+          where value::integer >= ${(page - 1) * pageSize} and value::integer < ${page * pageSize}), '[]'::jsonb) as "excludedRows"
+      from ${iamBulkDraft} d where d.id = ${id} and d.owner_id = ${actor.accountId}
+        and d.revision = ${draft.revision} and d.updated_at > now() - interval '30 days'
+    `);
+    if (!data)
+      throw new ConflictException("The draft changed. Reload its records.");
+    return {
+      ...data,
+      page,
+      pageSize,
+      fields: preparedGridFields(asObject(draft.data).gridFields),
+    };
+  }
+
+  async saveDraftGridPage(
+    request: FastifyRequest,
+    id: string,
+    payload: unknown,
+  ) {
+    const [draft] = await this.drafts(request, id, true);
+    if (!draft) throw unavailable();
+    const body = asObject(payload);
+    const operation = operationValue(draft.operation);
+    const actor = await this.operator(request, operation, true);
+    const page = body.page;
+    if (
+      typeof page !== "number" ||
+      !Number.isInteger(page) ||
+      page < 1 ||
+      page > 101 ||
+      typeof body.revision !== "string" ||
+      !uuidPattern.test(body.revision) ||
+      !Array.isArray(body.grid) ||
+      body.grid.length > 100
+    )
+      throw new BadRequestException(
+        "Save a draft record page of up to 100 rows with its current revision.",
+      );
+    const password = bulkInputColumns[operation].findIndex(
+      (heading) => heading === "Temporary Password",
+    );
+    const fields = preparedGridFields(asObject(draft.data).gridFields);
+    await this.checkPreparedFields(
+      actor,
+      categoryValue(asObject(draft.data).category),
+      fields,
+    );
+    const grid = body.grid.length
+      ? readGrid(body.grid, operation, fields).map((record) =>
+          gridRecordCells(record, fields).map((value, index) =>
+            index === password ? "" : value,
+          ),
+        )
+      : [];
+    const revision = randomUUID();
+    const offset = (page - 1) * 100;
+    const excluded = [
+      ...new Set(
+        Array.isArray(body.excludedRows)
+          ? body.excludedRows
+              .filter(
+                (index): index is number =>
+                  Number.isInteger(index) && index >= 0 && index < grid.length,
+              )
+              .map((index) => index + offset)
+          : [],
+      ),
+    ];
+    const {
+      rows: [saved],
+    } = await this.db.execute<{ revision: string }>(sql`
+      update ${iamBulkDraft} d
+      set revision = ${revision}, updated_at = now(), data = jsonb_set(jsonb_set(d.data, '{grid}',
+        coalesce((
+          select jsonb_agg(value order by ordinality) from jsonb_array_elements(coalesce(d.data->'grid','[]'::jsonb)) with ordinality
+          where ordinality <= ${offset}
+        ), '[]'::jsonb) || ${JSON.stringify(grid)}::jsonb || coalesce((
+          select jsonb_agg(value order by ordinality) from jsonb_array_elements(coalesce(d.data->'grid','[]'::jsonb)) with ordinality
+          where ordinality > ${offset + 100}
+        ), '[]'::jsonb)
+      ), '{excludedRows}',
+        coalesce((select jsonb_agg(value::integer) from jsonb_array_elements_text(coalesce(d.data->'excludedRows','[]'::jsonb))
+          where value::integer < ${offset}), '[]'::jsonb) || ${JSON.stringify(excluded)}::jsonb ||
+        coalesce((select jsonb_agg(value::integer + ${grid.length}::integer - 100)
+          from jsonb_array_elements_text(coalesce(d.data->'excludedRows','[]'::jsonb))
+          where value::integer >= ${offset + 100}), '[]'::jsonb)
+      )
+      where d.id = ${id} and d.owner_id = ${actor.accountId} and d.operation = ${operation}
+        and d.revision = ${body.revision} and d.updated_at > now() - interval '30 days'
+        and jsonb_array_length(coalesce(d.data->'grid','[]'::jsonb)) >= ${offset}
+        and ${grid.length}::integer + ${offset}::integer
+          + greatest(0, jsonb_array_length(coalesce(d.data->'grid','[]'::jsonb)) - ${offset + 100}) <= ${maxBulkRows}
+      returning revision
+    `);
+    if (!saved)
+      throw new ConflictException(
+        "Reload the draft page or reduce the operation to 10,000 prepared records.",
+      );
+    return this.draftGridPage(request, id, String(page));
+  }
+
+  async saveDraft(request: FastifyRequest, id: string, payload: unknown) {
+    if (!uuidPattern.test(id)) throw unavailable();
+    const body = asObject(payload);
+    const operation = operationValue(body.operation);
+    const actor = await this.operator(request, operation, true);
+    const data = asObject(body.data);
+    const category = categoryValue(data.category);
+    if (
+      category &&
+      !bulkOperations[operation].every((permission) =>
+        actor.iamCategories(permission).includes(category),
+      )
+    )
+      throw new ForbiddenException("Access denied");
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    if (!name || name.length > 80 || /\p{Cc}/u.test(name))
+      throw new BadRequestException("Enter a draft name up to 80 characters.");
+    const grid = data.grid === undefined ? [] : data.grid;
+    if (!Array.isArray(grid))
+      throw new BadRequestException("Enter valid draft rows.");
+    const fields = [
+      "commonUnit",
+      "commonYear",
+      "onboardingProfile",
+      "onboardingScope",
+      "profileId",
+      "removeProfileId",
+      "scope",
+      "startsAt",
+      "expiresAt",
+      "wardExpiry",
+      "sourceName",
+      "formRevision",
+      "reportingReference",
+    ];
+    const settings = Object.fromEntries(
+      fields.flatMap((key) => {
+        const value = data[key];
+        return typeof value === "string" && value.length <= 256
+          ? [[key, value]]
+          : [];
+      }),
+    );
+    const gridFields = preparedGridFields(data.gridFields);
+    await this.checkPreparedFields(actor, category, gridFields);
+    const validated = grid.length ? readGrid(grid, operation, gridFields) : [];
+    const commonProfile =
+      category && operation === "create"
+        ? bulkSettings({
+            operation,
+            category,
+            commonProfile: data.commonProfile,
+          }).commonProfile
+        : undefined;
+    const excluded = new Set(
+      Array.isArray(data.excludedRows)
+        ? data.excludedRows.filter(
+            (index): index is number =>
+              Number.isInteger(index) && index >= 0 && index < grid.length,
+          )
+        : [],
+    );
+    const passwordIndex = bulkInputColumns[operation].findIndex(
+      (label) => label === "Temporary Password",
+    );
+    const savedAction = bulkSettings({
+      operation,
+      category: category ?? (operation === "create" ? "student" : undefined),
+      reasonCode: data.reasonCode,
+      combinedLifecycle: data.combinedLifecycle,
+      grants: operation === "grant" ? data.grants : undefined,
+      revokeAllDirect: data.revokeAllDirect,
+    });
+    const safe = {
+      ...settings,
+      category: category ?? "",
+      combined: operation === "update" && data.combined === true,
+      combinedLifecycle: savedAction.combinedLifecycle,
+      grants: savedAction.grants,
+      revokeAllDirect: savedAction.revokeAllDirect,
+      commonProfile,
+      gridMode: data.gridMode === true,
+      columnMode: data.columnMode === true,
+      mapping: importMapping(data.mapping),
+      additionalUnits:
+        typeof data.additionalUnits === "string" &&
+        data.additionalUnits.length <= 650
+          ? data.additionalUnits
+          : "",
+      wardIds:
+        typeof data.wardIds === "string" && data.wardIds.length <= 2600
+          ? data.wardIds
+          : "",
+      wardKind: data.wardKind === "guardian" ? "guardian" : "parent",
+      selection:
+        data.selection === undefined || operation === "create"
+          ? undefined
+          : selectionValue(data.selection),
+      reasonCode: savedAction.reasonCode,
+      scopeCategories: Array.isArray(data.scopeCategories)
+        ? [...new Set(data.scopeCategories.map(categoryValue).filter(Boolean))]
+        : [],
+      excludedRows: validated.flatMap(({ number }, index) =>
+        excluded.has(number - 1) ? [index] : [],
+      ),
+      gridFields,
+      grid: validated.map((record) =>
+        gridRecordCells(record, gridFields).map((value, index) =>
+          index === passwordIndex ? "" : value,
+        ),
+      ),
+    };
+    if (
+      body.revision !== undefined &&
+      (typeof body.revision !== "string" || !uuidPattern.test(body.revision))
+    )
+      throw new BadRequestException("Provide a valid draft revision.");
+    const revision = randomUUID();
+    const updatedAt = new Date();
+    const [record] = await this.db.transaction(async (tx) => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${"bulk-draft:" + actor.accountId}, 0))`,
+      );
+      await tx
+        .delete(iamBulkDraft)
+        .where(
+          and(
+            eq(iamBulkDraft.ownerId, actor.accountId),
+            sql`${iamBulkDraft.updatedAt} <= now() - interval '30 days'`,
+          ),
+        );
+      if (!body.revision) {
+        const limit = await tx
+          .select({ id: iamBulkDraft.id })
+          .from(iamBulkDraft)
+          .where(eq(iamBulkDraft.ownerId, actor.accountId))
+          .offset(99)
+          .limit(1);
+        if (limit.length)
+          throw new ConflictException(
+            "Delete an unused draft before creating another. Each owner can keep up to 100 drafts.",
+          );
+      }
+      return typeof body.revision === "string" &&
+        uuidPattern.test(body.revision)
+        ? tx
+            .update(iamBulkDraft)
+            .set({ name, data: safe, revision, updatedAt })
+            .where(
+              and(
+                eq(iamBulkDraft.id, id),
+                eq(iamBulkDraft.ownerId, actor.accountId),
+                eq(iamBulkDraft.operation, operation),
+                eq(iamBulkDraft.revision, body.revision),
+                sql`${iamBulkDraft.updatedAt} > now() - interval '30 days'`,
+              ),
+            )
+            .returning({ revision: iamBulkDraft.revision })
+        : tx
+            .insert(iamBulkDraft)
+            .values({
+              id,
+              ownerId: actor.accountId,
+              operation,
+              name,
+              revision,
+              updatedAt,
+              data: safe,
+            })
+            .onConflictDoNothing()
+            .returning({ revision: iamBulkDraft.revision });
+    });
+    if (!record)
+      throw new ConflictException(
+        "This draft changed or expired. Reopen it before saving.",
+      );
+    return { id, operation, name, revision, updatedAt, data: safe };
+  }
+
+  async deleteDraft(request: FastifyRequest, id: string, revision: string) {
+    if (!uuidPattern.test(id) || !uuidPattern.test(revision))
+      throw unavailable();
+    const actor = await this.auth.authenticatedAccess(request);
+    const [record] = await this.drafts(request, id);
+    if (!record) throw unavailable();
+    await this.operator(request, operationValue(record.operation), true);
+    const removed = await this.db
+      .delete(iamBulkDraft)
+      .where(
+        and(
+          eq(iamBulkDraft.id, id),
+          eq(iamBulkDraft.ownerId, actor.accountId),
+          eq(iamBulkDraft.revision, revision),
+        ),
+      )
+      .returning({ id: iamBulkDraft.id });
+    if (!removed.length)
+      throw new ConflictException(
+        "This draft changed. Reopen it before deleting.",
+      );
+  }
+
   async presets(request: FastifyRequest): Promise<BulkPreset[]> {
     const actor = await this.auth.authenticatedAccess(request);
     if (
@@ -373,6 +1088,14 @@ export class BulkService {
       );
     const name = body.name.trim();
     const settings = bulkSettings(body.settings);
+    if (settings.wards?.length || settings.reportingReference)
+      throw new BadRequestException(
+        "Choose wards when reusing the configuration.",
+      );
+    if (settings.commonProfile && Object.keys(settings.commonProfile).length)
+      throw new BadRequestException(
+        "Enter common identity field values when reusing the configuration.",
+      );
     if (settings.startsAt || settings.expiresAt)
       throw new BadRequestException(
         "Set operation dates when you reuse the configuration.",
@@ -444,6 +1167,8 @@ export class BulkService {
     requestedFields?: string,
     includeReset = false,
     includeOverrides = false,
+    csv = false,
+    studio = false,
   ) {
     const actor = await this.operator(request, settings.operation, false);
     if (
@@ -474,11 +1199,20 @@ export class BulkService {
         !actor.iamCategories("iam.identity.view").includes(settings.category)
       )
         throw new ForbiddenException("Access denied");
+      const form =
+        settings.operation === "create"
+          ? await this.onboardingForm(request, settings.category)
+          : undefined;
+      const hidden = new Set(
+        (form?.fields ?? [])
+          .filter((field) => field.hidden)
+          .map(({ field }) => field),
+      );
       const eligible = Object.values(
         identityProfileFields(settings.category),
       ).flatMap((section) =>
         Object.entries(section).flatMap(([key, [label, input, sensitive]]) =>
-          sensitive ? [] : [{ key, label, input }],
+          sensitive || hidden.has(key) ? [] : [{ key, label, input }],
         ),
       );
       const keys = new Set(requestedFields.split(","));
@@ -508,14 +1242,11 @@ export class BulkService {
             })
             .from(organizationalUnit)
             .where(
-              and(
-                eq(organizationalUnit.unitType, rule.unitType),
-                sql`${organizationalUnit.archivedAt} is null and ${settings.category}::identity_category = any(${organizationalUnit.applicableCategories})
+              sql`${organizationalUnit.archivedAt} is null and ${settings.category}::identity_category = any(${organizationalUnit.applicableCategories})
         and ${organizationalUnit.applicableCategories} <@ ARRAY[${sql.join(
           orgScope.map((category) => sql`${category}`),
           sql`,`,
         )}]::identity_category[]`,
-              ),
             )
             .orderBy(organizationalUnit.name)
             .limit(50)
@@ -540,12 +1271,20 @@ export class BulkService {
           bulkInputColumns[settings.operation].length -
           fields.length -
           Number(includeReset) -
-          (includeOverrides ? 4 : 0),
+          ((settings.operation === "create" ||
+            settings.operation === "update") &&
+          settings.category === "parent"
+            ? parentWardColumns.length +
+              Number(studio && settings.operation === "create")
+            : 0) -
+          (includeOverrides ? 5 : 0),
       ),
       fields,
       affiliations,
       includeReset,
       includeOverrides && settings.operation === "update",
+      csv,
+      studio,
     );
   }
 
@@ -601,7 +1340,285 @@ export class BulkService {
       );
     this.validating++;
     try {
-      return await inspectWorkbookColumns(body.workbook);
+      return await inspectWorkbookColumns(body.workbook, {
+        csv: body.fileFormat === "csv",
+        delimiter: body.delimiter,
+        headerRow: body.headerRow,
+      });
+    } finally {
+      this.validating--;
+    }
+  }
+
+  async correctionCells(request: FastifyRequest, id: string, number: number) {
+    if (!Number.isInteger(number) || number < 1 || number > maxBulkRows + 50)
+      throw unavailable();
+    const { actor, batch } = await this.find(request, id, false);
+    if (batch.actorId !== actor.accountId) throw unavailable();
+    if (batch.status === "processing")
+      throw new ConflictException("Wait for this operation to finish.");
+    const [row] = await this.db
+      .select()
+      .from(iamBatchRow)
+      .where(
+        and(
+          eq(iamBatchRow.batchId, id),
+          eq(iamBatchRow.number, number),
+          eq(iamBatchRow.status, "invalid"),
+        ),
+      );
+    const cells = row ? rowInput(row)?.correctionCells : undefined;
+    if (!row || !cells || !correctableRowCodes.has(row.code as RowCode))
+      throw unavailable();
+    return { cells };
+  }
+
+  async correctRowsInPlace(
+    request: FastifyRequest,
+    id: string,
+    payload: unknown,
+  ) {
+    const { batch, actor } = await this.find(request, id, true);
+    if (batch.actorId !== actor.accountId) throw unavailable();
+    if (batch.status !== "ready" || batch.expiresAt <= new Date())
+      throw new ConflictException(
+        "Rows can only be corrected while the review is still active.",
+      );
+    const body = asObject(payload);
+    if (!Array.isArray(body.rows) || !body.rows.length || body.rows.length > 50)
+      throw new BadRequestException("Provide 1 to 50 rows to correct.");
+    const operation = batch.operation as BulkOperation;
+    const settings = configuration(batch);
+    const parsed = body.rows.map((item) => {
+      const rowObj = asObject(item);
+      const num = Number(rowObj.number);
+      if (!Number.isInteger(num) || num < 1)
+        throw new BadRequestException("Provide a valid row number.");
+      const [gridRow] = readGrid([rowObj.cells], operation);
+      if (!gridRow) throw new BadRequestException("Provide valid row cells.");
+      return { number: num, cells: gridRow.cells };
+    });
+    const numbers = parsed.map((r) => r.number);
+    const [permission] = bulkOperations[operation];
+    const result = await this.auth.review(
+      request,
+      permission,
+      async (authority, tx) => {
+        const existingRows = await tx
+          .select()
+          .from(iamBatchRow)
+          .where(
+            and(
+              eq(iamBatchRow.batchId, id),
+              inArray(iamBatchRow.number, numbers),
+            ),
+          );
+        const byNumber = new Map(existingRows.map((r) => [r.number, r]));
+        const records = parsed.map(({ number, cells }) => {
+          const existing = byNumber.get(number);
+          if (!existing || existing.status !== "invalid")
+            throw new ConflictException(
+              `Row ${number} is no longer awaiting correction.`,
+            );
+          const prevInput = rowInput(existing);
+          return {
+            number,
+            cells,
+            profile: prevInput?.profile,
+            attributes: prevInput?.attributeCells
+              ? prevInput.attributeCells
+              : prevInput?.attributes
+                ? Object.fromEntries(
+                    Object.entries(prevInput.attributes).flatMap(([k, v]) =>
+                      v == null
+                        ? []
+                        : [[k, Array.isArray(v) ? v.join("|") : String(v)]],
+                    ),
+                  )
+                : undefined,
+          };
+        });
+        const refs = parsed
+          .map(({ cells }) => (cells[0] ?? "").trim())
+          .filter(Boolean);
+        const targets =
+          operation !== "create" && refs.length
+            ? await selectedTargets(
+                tx,
+                authority.actor,
+                { mode: "selected", ids: refs },
+                this.auth.isDevelopment,
+              )
+            : [];
+        return validateRows(
+          tx,
+          authority,
+          this.assignments,
+          settings,
+          records,
+          targets,
+          false,
+          false,
+        );
+      },
+    );
+    await this.db.transaction(async (tx) => {
+      const [current] = await tx
+        .select()
+        .from(iamBatch)
+        .where(eq(iamBatch.id, id))
+        .for("update");
+      if (
+        !current ||
+        current.status !== "ready" ||
+        current.expiresAt <= new Date()
+      )
+        throw new ConflictException("This review is no longer editable.");
+      for (const validated of result.rows) {
+        await tx
+          .update(iamBatchRow)
+          .set({
+            status: validated.status,
+            code: validated.code ?? null,
+            input: validated.input ?? null,
+            targetAccountId: validated.input?.accountId ?? null,
+          })
+          .where(
+            and(
+              eq(iamBatchRow.batchId, id),
+              eq(iamBatchRow.number, validated.number),
+            ),
+          );
+        if (credentialOperation(operation) && validated.status === "ready") {
+          this.credentials.setRow(
+            id,
+            validated.number,
+            validated.password,
+            validated.generatedCredential,
+          );
+        }
+      }
+      await tx
+        .update(iamBatch)
+        .set({
+          settings: { ...configuration(current), reviewRevision: randomUUID() },
+        })
+        .where(eq(iamBatch.id, id));
+    });
+    return this.details(request, id);
+  }
+
+  async prepareGridImport(request: FastifyRequest, payload: unknown) {
+    const body = asObject(payload);
+    const settings = bulkSettings(body);
+    const actor = await this.operator(request, settings.operation, true);
+    if (
+      settings.category &&
+      !bulkOperations[settings.operation].every((permission) =>
+        actor.iamCategories(permission).includes(settings.category!),
+      )
+    )
+      throw new ForbiddenException("Access denied");
+    if (typeof body.workbook !== "string")
+      throw new BadRequestException(
+        "Choose the source file before preparing it.",
+      );
+    if (body.fileFormat === "csv" && body.columnMapping === undefined)
+      throw new BadRequestException("Map the CSV columns first.");
+    if (this.validating >= 2)
+      throw new HttpException(
+        "Other workbooks are being reviewed. Try again shortly.",
+        429,
+      );
+    this.validating++;
+    try {
+      const records =
+        body.columnMapping === undefined
+          ? await readWorkbook(
+              body.workbook,
+              settings.operation,
+              settings.category,
+            )
+          : await readMappedWorkbook(
+              body.workbook,
+              settings.operation,
+              body.columnMapping,
+              {
+                csv: body.fileFormat === "csv",
+                delimiter: body.delimiter,
+              },
+            );
+      if (body.previewTransforms === true) {
+        const password = bulkInputColumns[settings.operation].findIndex(
+          (label) => label === "Temporary Password",
+        );
+        return {
+          sample: records
+            .filter(({ sourceCells }) => sourceCells)
+            .slice(0, 5)
+            .map(({ number, cells, sourceCells }) => ({
+              number,
+              changes: cells.flatMap((value, index) =>
+                index === password || value === sourceCells?.[index]
+                  ? []
+                  : [
+                      {
+                        field: bulkInputColumns[settings.operation][index],
+                        before: sourceCells?.[index] ?? "",
+                        after: value,
+                      },
+                    ],
+              ),
+            })),
+        };
+      }
+      const issue = records.find(({ invalidCell }) => invalidCell);
+      if (issue)
+        throw new BadRequestException(
+          "Prepare row " +
+            issue.number +
+            " using plain text or the supported date format first.",
+        );
+      if (
+        records.some(
+          ({
+            operation,
+            wardFields,
+            relatedWards,
+            existingPersonReference,
+            resetInput,
+          }) =>
+            Object.values(operation ?? {}).some(Boolean) ||
+            wardFields?.some(Boolean) ||
+            relatedWards?.length ||
+            existingPersonReference ||
+            resetInput,
+        )
+      )
+        throw new BadRequestException(
+          "Review related records and combined actions from the original source to preserve those instructions.",
+        );
+      const fields = preparedGridFields([
+        ...new Set(
+          records.flatMap(({ attributes, profile }) => [
+            ...Object.keys(attributes ?? {}).map((key) => "Attribute: " + key),
+            ...Object.keys(profile ?? {}).map((key) => "Identity: " + key),
+          ]),
+        ),
+      ]);
+      await this.checkPreparedFields(actor, settings.category, fields);
+      const password = bulkInputColumns[settings.operation].findIndex(
+        (label) => label === "Temporary Password",
+      );
+      return {
+        fields,
+        rows: records.map((record) =>
+          gridRecordCells(record, fields).map((cell, index) =>
+            index === password ? "" : cell,
+          ),
+        ),
+        credentialsRemoved: password >= 0,
+      };
     } finally {
       this.validating--;
     }
@@ -625,6 +1642,7 @@ export class BulkService {
       {
         ...configuration(batch),
         grid: body.grid,
+        gridFields: body.gridFields,
         workbook: body.workbook,
         filename: body.filename,
         generateCredentials: body.generateCredentials === true,
@@ -640,6 +1658,7 @@ export class BulkService {
   ) {
     const body = asObject(payload);
     const settings = bulkSettings(body);
+    settings.studioReview = body.studioReview === true;
     const actor = await this.operator(request, settings.operation, true);
     const selection =
       body.selection === undefined ? undefined : selectionValue(body.selection);
@@ -659,11 +1678,45 @@ export class BulkService {
     try {
       if (body.grid !== undefined && body.workbook !== undefined)
         throw new BadRequestException("Choose one input source.");
+      const gridFields = preparedGridFields(body.gridFields);
+      await this.checkPreparedFields(actor, settings.category, gridFields);
       const grid =
         body.grid === undefined
           ? undefined
-          : readGrid(body.grid, settings.operation);
+          : readGrid(body.grid, settings.operation, gridFields);
+      const excluded = new Set<number>();
+      if (body.excludedGridRows !== undefined) {
+        if (
+          !grid ||
+          !Array.isArray(body.excludedGridRows) ||
+          body.excludedGridRows.length > maxBulkRows ||
+          body.excludedGridRows.some(
+            (number) =>
+              !Number.isInteger(number) || number < 1 || number > maxBulkRows,
+          )
+        )
+          throw new BadRequestException(
+            "Choose valid prepared grid row numbers to exclude.",
+          );
+        for (const number of body.excludedGridRows) excluded.add(number);
+      }
+      const sharedPassword = body.sharedTemporaryPassword;
+      if (
+        sharedPassword !== undefined &&
+        (!credentialOperation(settings.operation) ||
+          typeof sharedPassword !== "string" ||
+          sharedPassword.length < 8 ||
+          sharedPassword.length > 256 ||
+          sharedPassword === "GENERATE")
+      )
+        throw new BadRequestException(
+          "Enter a valid shared temporary password for onboarding or reset.",
+        );
       const generateCredentials = body.generateCredentials === true;
+      if (body.fileFormat === "csv" && body.columnMapping === undefined)
+        throw new BadRequestException(
+          "Inspect the CSV and map its columns first.",
+        );
       const file =
         grid ??
         (typeof body.workbook === "string"
@@ -677,14 +1730,21 @@ export class BulkService {
                 body.workbook,
                 settings.operation,
                 body.columnMapping,
+                { csv: body.fileFormat === "csv", delimiter: body.delimiter },
               )
           : undefined);
+      if (settings.revokeAllDirect && (file || !selection))
+        throw new BadRequestException(
+          "Select the accounts in Central Directory before listing all direct assignments.",
+        );
       if (
         !file &&
         settings.operation === "update" &&
         !settings.affiliationUnitId &&
         !settings.profileId &&
-        !settings.removeProfileId
+        !settings.removeProfileId &&
+        !settings.combinedLifecycle &&
+        !settings.wards?.length
       )
         throw new BadRequestException(
           "Choose an affiliation or access profile, or upload the records to update.",
@@ -692,10 +1752,47 @@ export class BulkService {
       if (
         !file &&
         (!selection ||
-          (credentialOperation(settings.operation) && !generateCredentials))
+          (credentialOperation(settings.operation) &&
+            !generateCredentials &&
+            !sharedPassword))
       )
         throw new BadRequestException("Upload the completed Excel template.");
       const [permission, individual] = bulkOperations[settings.operation];
+      if (settings.operation === "create" && settings.category) {
+        const form = await this.onboardingForm(request, settings.category);
+        if (
+          typeof body.formRevision === "string" &&
+          body.formRevision !== form.revision
+        )
+          throw new ConflictException(
+            "The onboarding form changed. Load its current fields and review the records again.",
+          );
+        settings.formRevision = form.revision;
+        const hidden = new Set(
+          form.fields.filter(({ hidden }) => hidden).map(({ field }) => field),
+        );
+        if (
+          Object.keys(settings.commonProfile ?? {}).some((field) =>
+            hidden.has(field),
+          ) ||
+          file?.some(({ profile }) =>
+            Object.entries(profile ?? {}).some(
+              ([key, value]) => hidden.has(key) && value.trim(),
+            ),
+          )
+        )
+          throw new BadRequestException(
+            "Remove values for fields hidden by the current onboarding form.",
+          );
+        settings.commonProfile = {
+          ...Object.fromEntries(
+            form.fields
+              .filter(({ defaultValue }) => defaultValue)
+              .map(({ field, defaultValue }) => [field, defaultValue]),
+          ),
+          ...settings.commonProfile,
+        };
+      }
       const reviewed = await this.auth.review(
         request,
         permission,
@@ -715,12 +1812,84 @@ export class BulkService {
                     ? file.map(({ cells }) => cells[0]?.trim() ?? "")
                     : undefined,
                 );
-          const records: WorkbookRow[] =
+          let records: WorkbookRow[] =
             file ??
             targets.map((target, index) => ({
               number: index + 1,
               cells: [target.reference],
             }));
+          if (typeof sharedPassword === "string") {
+            const index = settings.operation === "create" ? 3 : 1;
+            records = records.map((record) => {
+              if (record.cells[index]) return record;
+              const cells = [...record.cells];
+              cells[index] = sharedPassword;
+              return { ...record, cells };
+            });
+          }
+          if (settings.grants?.length) {
+            const size = records.reduce(
+              (count, row) =>
+                count + (row.cells[1]?.trim() ? 1 : settings.grants!.length),
+              0,
+            );
+            if (size > maxBulkRows)
+              throw new BadRequestException(
+                "Select up to 10,000 resulting assignment records.",
+              );
+            records = records
+              .map((row) => ({ ...row, originNumber: row.number }))
+              .flatMap((row) =>
+                row.cells[1]?.trim()
+                  ? [row]
+                  : settings.grants!.map((grant) => ({
+                      ...row,
+                      cells: [
+                        row.cells[0] ?? "",
+                        grant.profileId,
+                        grant.scope,
+                        grant.startsAt ?? "",
+                        grant.expiresAt ?? "",
+                      ],
+                    })),
+              )
+              .map((row, index) => ({ ...row, number: index + 1 }));
+          }
+          if (settings.revokeAllDirect && targets.length) {
+            const references = new Map(
+              targets.map(({ accountId, reference }) => [accountId, reference]),
+            );
+            const selected = await tx
+              .select({
+                id: accessAssignment.id,
+                accountId: accessAssignment.accountId,
+              })
+              .from(accessAssignment)
+              .innerJoin(
+                accessProfile,
+                eq(accessProfile.id, accessAssignment.profileId),
+              )
+              .where(
+                and(
+                  inArray(accessAssignment.accountId, [...references.keys()]),
+                  sql`${accessProfile.kind} <> 'baseline'`,
+                  sql`${accessProfile.policy} <> 'protected' and ${accessProfile.id} not in ('iam.manager', 'iam.analyst')`,
+                  sql`${accessAssignment.sourceAssignmentId} is null and ${accessAssignment.revokedAt} is null
+                  and (${accessAssignment.expiresAt} is null or ${accessAssignment.expiresAt} > statement_timestamp())
+                  and not exists (select 1 from ${assistantRelationship} r where r.assignment_id = ${accessAssignment.id})`,
+                ),
+              )
+              .orderBy(accessAssignment.id)
+              .limit(maxBulkRows + 1);
+            if (selected.length > maxBulkRows)
+              throw new BadRequestException(
+                "Narrow the selection to 10,000 direct assignments.",
+              );
+            records = selected.map(({ id, accountId }, index) => ({
+              number: index + 1,
+              cells: [references.get(accountId)!, id],
+            }));
+          }
           if (!records.length)
             throw new BadRequestException(
               "Select at least one authorized account.",
@@ -730,11 +1899,22 @@ export class BulkService {
             authority,
             this.assignments,
             settings,
-            records,
+            records.filter(
+              ({ number, originNumber }) =>
+                !excluded.has(originNumber ?? number),
+            ),
             targets,
             Boolean(selection),
             generateCredentials,
           );
+          for (const record of records) {
+            if (excluded.has(record.originNumber ?? record.number))
+              validation.rows.push({
+                number: record.number,
+                status: "skipped",
+                code: "draft_exclusion",
+              });
+          }
           return { ...validation, ids: selectionIds(targets) };
         },
       );
@@ -742,7 +1922,9 @@ export class BulkService {
         actor.accountId,
         settings,
         grid
-          ? "Editable grid"
+          ? body.filename
+            ? safeSource(body.filename)
+            : "Editable grid"
           : file
             ? safeSource(body.filename)
             : "User Management selection",
@@ -782,6 +1964,7 @@ export class BulkService {
             operation: settings.operation,
             settings: {
               ...settings,
+              reviewRevision: randomUUID(),
               warnings,
               ...(combinedCredentials ? { combinedCredentials: true } : {}),
             },
@@ -1021,6 +2204,8 @@ export class BulkService {
       createdAt: batch.createdAt.toISOString(),
       completedAt: batch.completedAt?.toISOString(),
       expiresAt: batch.expiresAt.toISOString(),
+      reviewRevision: configuration(batch).reviewRevision,
+      processingStartedAt: configuration(batch).processingStartedAt,
       total: Object.values(counts).reduce((sum, value) => sum + value, 0),
       ...counts,
       protectedChange: batch.protectedChange,
@@ -1307,25 +2492,12 @@ export class BulkService {
           : scope?.type === "self"
             ? "Self"
             : undefined;
-    const profileEntries =
-      input?.profile && input.category
-        ? (() => {
-            const defs = Object.assign(
-              {},
-              ...Object.values(identityProfileFields(input.category)),
-            ) as Record<string, [string, string, true?]>;
-            return Object.entries(input.profile).map(([key, value]) => {
-              const field = defs[key];
-              return field && !field[2]
-                ? `${field[0]}: ${value}`
-                : `${field?.[0] ?? key} updated`;
-            });
-          })()
-        : [];
-    const attrSummary =
-      input?.attributes && Object.keys(input.attributes).length
-        ? "Attributes: " + Object.keys(input.attributes).join(", ")
-        : undefined;
+    const email =
+      input?.profile?.institutionalEmail ??
+      input?.profile?.personalEmail ??
+      input?.profile?.email;
+    const affiliation = input?.affiliationLabel ?? input?.organizationCode;
+    const employeeRef = input?.profile?.employeeReference;
     return {
       number: row.number,
       reference: input?.reference,
@@ -1334,14 +2506,15 @@ export class BulkService {
             input.previousFullName
               ? input.previousFullName + " → " + input.fullName
               : input.fullName,
-            ...profileEntries,
-            attrSummary,
-            input.affiliationLabel
-              ? "Add affiliation " + input.affiliationLabel
-              : undefined,
+            email,
             input.username,
+            affiliation,
+            employeeRef ? "ID: " + employeeRef : undefined,
+            input.originalYear && !employeeRef
+              ? String(input.originalYear)
+              : undefined,
             input.idPattern && !row.resultReference
-              ? "University ID format " + input.idPattern
+              ? "Format: " + input.idPattern
               : undefined,
             input.resetPassword
               ? "Reset password and revoke sessions"
@@ -1360,22 +2533,35 @@ export class BulkService {
         : undefined,
       status: row.status as BulkRowStatus,
       code: code ?? undefined,
-      message: code ? rowMessages[code] : undefined,
+      message:
+        input?.issueMessage ??
+        (code
+          ? rowMessages[code]
+          : row.status === "succeeded"
+            ? row.resultReference
+              ? `Completed (${row.resultReference})`
+              : "Completed"
+            : undefined),
     };
   }
 
   async rows(
     request: FastifyRequest,
     id: string,
-    query: { page?: string; status?: string; code?: string },
+    query: { page?: string; status?: string; code?: string; search?: string },
   ): Promise<BulkPage<BulkRow>> {
-    const { actor } = await this.find(request, id);
+    const { actor, batch } = await this.find(request, id);
     const allowed = actor.iamCategories("iam.user-access.view");
     const page = positive(query.page);
+    const search = query.search?.trim().slice(0, 128).toLowerCase();
     const where = and(
       eq(iamBatchRow.batchId, id),
       query.status ? eq(iamBatchRow.status, query.status) : undefined,
       query.code ? eq(iamBatchRow.code, query.code) : undefined,
+      search
+        ? sql`position(${search} in lower(concat_ws(' ', ${iamBatchRow.number}::text,
+        ${iamBatchRow.code}, ${iamBatchRow.input}->>'reference', ${iamBatchRow.input}->>'fullName'))) > 0`
+        : undefined,
     );
     const [rows, total] = await Promise.all([
       this.db
@@ -1395,6 +2581,10 @@ export class BulkService {
         const input = rowInput(row);
         return {
           ...this.rowView(row),
+          canCorrect:
+            batch.actorId === actor.accountId &&
+            row.status === "invalid" &&
+            Boolean(input?.correctionCells),
           canInspectImpact: Boolean(
             row.status === "ready" &&
             input?.accountId &&
@@ -1570,13 +2760,144 @@ export class BulkService {
     );
   }
 
-  async batchImpact(request: FastifyRequest, id: string, pageNumber?: string) {
+  async identityImpact(
+    request: FastifyRequest,
+    batchId: string,
+    number: number,
+  ) {
+    const { batch, actor } = await this.find(request, batchId);
+    if (
+      !Number.isInteger(number) ||
+      number < 1 ||
+      number > maxBulkRows + 50 ||
+      (batch.operation !== "update" && batch.operation !== "create")
+    )
+      throw unavailable();
+    const [record] = await this.db
+      .select()
+      .from(iamBatchRow)
+      .where(
+        and(eq(iamBatchRow.batchId, batchId), eq(iamBatchRow.number, number)),
+      );
+    const input = record && rowInput(record);
+    if (
+      !input?.category ||
+      !actor.iamCategories("iam.identity.view").includes(input.category) ||
+      (record.status !== "ready" && record.status !== "skipped")
+    )
+      throw unavailable();
+    const [account] = input.accountId
+      ? await this.db
+          .select({
+            revision: identity.revision,
+            attributes: identity.attributes,
+            profile: identity.profile,
+          })
+          .from(identity)
+          .where(
+            and(
+              eq(identity.userId, input.accountId),
+              actor.whereIamAccounts(
+                "iam.directory.view",
+                sql`${identity.category}`,
+              ),
+            ),
+          )
+      : [];
+    if (input.accountId && account?.revision !== input.revision) throw stale();
+    const standard = Object.assign(
+      {},
+      ...Object.values(identityProfileFields(input.category)),
+    );
+    const changes: { field: string; before: unknown; after: unknown }[] = [];
+    if (
+      input.fullName &&
+      (batch.operation === "create" || input.previousFullName !== undefined) &&
+      input.fullName !== input.previousFullName
+    )
+      changes.push({
+        field: "Full name",
+        before: input.previousFullName ?? null,
+        after: input.fullName,
+      });
+    if (input.idPattern)
+      changes.push({
+        field: "Provisional University ID",
+        before: null,
+        after: input.idPattern,
+      });
+    if (input.username && batch.operation === "create")
+      changes.push({
+        field: "Proposed username",
+        before: null,
+        after: input.username,
+      });
+    for (const [key, value] of Object.entries(input.profile ?? {})) {
+      const field = Object.hasOwn(standard, key) ? standard[key] : undefined;
+      if (field && !field[2])
+        changes.push({
+          field: field[0],
+          before: account?.profile[key] ?? null,
+          after: value || null,
+        });
+    }
+    if (input.attributes) {
+      const definitions = readableAttributes(
+        await attributeDefinitions(this.db),
+        actor,
+        input.category,
+      );
+      for (const field of definitions) {
+        if (!field.sensitive && Object.hasOwn(input.attributes, field.key))
+          changes.push({
+            field: field.label,
+            before: account?.attributes[field.key] ?? null,
+            after: input.attributes[field.key],
+          });
+      }
+    }
+    if (input.affiliationLabel || input.organizationCode)
+      changes.push({
+        field: "Affiliation to add",
+        before: null,
+        after: input.affiliationLabel ?? input.organizationCode,
+      });
+    if (input.wards?.length)
+      changes.push({
+        field: "Authorized wards to add",
+        before: null,
+        after: input.wards.length,
+      });
+    return { changes, reference: input.reference };
+  }
+
+  async batchImpact(
+    request: FastifyRequest,
+    id: string,
+    pageNumber?: string,
+    filter?: string,
+    searchText?: string,
+  ) {
     const { batch, actor } = await this.find(request, id);
     const page = positive(pageNumber);
     const pageSize = 25;
+    const search = searchText?.trim().slice(0, 128).toLowerCase();
+    const visibleStatuses =
+      filter === "all"
+        ? ["ready", "skipped", "invalid", "failed", "succeeded"]
+        : filter &&
+            ["ready", "skipped", "invalid", "failed", "succeeded"].includes(
+              filter,
+            )
+          ? [filter]
+          : ["ready", "skipped"];
     const where = and(
       eq(iamBatchRow.batchId, id),
-      inArray(iamBatchRow.status, ["ready", "skipped"]),
+      inArray(iamBatchRow.status, visibleStatuses),
+      search
+        ? sql`position(${search} in lower(concat_ws(' ', ${iamBatchRow.number}::text,
+        ${iamBatchRow.code}, ${iamBatchRow.input}->>'reference', ${iamBatchRow.input}->>'fullName'))) > 0`
+        : undefined,
     );
     const [rows, totalRows] = await Promise.all([
       this.db
@@ -1592,9 +2913,136 @@ export class BulkService {
         .where(where),
     ]);
     const allowedAccess = new Set(actor.iamCategories("iam.user-access.view"));
+    const accounts = [
+      ...new Set(
+        rows.flatMap((row) => {
+          const input = rowInput(row);
+          const relevant =
+            batch.operation === "deactivate" ||
+            batch.operation === "suspend" ||
+            batch.operation === "reactivate" ||
+            batch.operation === "reset" ||
+            input?.combinedLifecycle ||
+            input?.resetPassword;
+          return relevant &&
+            input?.accountId &&
+            input.category &&
+            allowedAccess.has(input.category)
+            ? [input.accountId]
+            : [];
+        }),
+      ),
+    ];
+    const consequenceCounts = new Map<
+      string,
+      {
+        accountId: string;
+        sessions: number;
+        activeAssignments: number;
+        delegations: number;
+        responsibilities: number;
+      }
+    >();
+    if (accounts.length) {
+      const { rows: results } = await this.db.execute<{
+        accountId: string;
+        sessions: number;
+        activeAssignments: number;
+        delegations: number;
+        responsibilities: number;
+      }>(sql`
+        select subject.user_id as "accountId",
+          case when ${actor.accountId === batch.actorId} then (
+            select count(*)::int from ${session} s where s.user_id = subject.user_id and s.expires_at > now()
+          ) else 0 end as sessions,
+          (select count(*)::int from ${accessAssignment} a where a.account_id = subject.user_id
+            and a.revoked_at is null and (a.expires_at is null or a.expires_at > now())) as "activeAssignments",
+          (select count(*)::int from ${accessAssignment} a join ${accessAssignment} source on source.id = a.source_assignment_id
+            join ${identity} recipient on recipient.user_id = a.account_id
+            where source.account_id = subject.user_id and a.revoked_at is null and a.expires_at > now()
+            and ${actor.whereIamAccounts("iam.user-access.view", sql`recipient.category`)}
+            and (not recipient.synthetic or ${this.auth.isDevelopment})) as delegations,
+          (select count(*)::int from ${responsibility} r where r.account_id = subject.user_id and r.ended_at is null
+            and ${actor.whereIamAccounts("iam.assistant.manage", sql`subject.category`)}) as responsibilities
+        from ${identity} subject
+        where subject.user_id in (${sql.join(
+          accounts.map((id) => sql`${id}`),
+          sql`,`,
+        )})
+          and ${actor.whereIamAccounts("iam.user-access.view", sql`subject.category`)}
+      `);
+      for (const result of results)
+        consequenceCounts.set(result.accountId, result);
+    }
     const items = rows.map((row) => {
       const input = rowInput(row);
       const changes: string[] = [];
+      if (row.code)
+        changes.push(
+          input?.issueMessage ?? rowMessages[row.code as RowCode] ?? row.code,
+        );
+      if (input?.idPattern)
+        changes.push("Provisional University ID: " + input.idPattern);
+      if (input?.username && batch.operation === "create")
+        changes.push("Proposed username: " + input.username);
+      if (input?.category && batch.operation === "create")
+        changes.push("Default access: " + input.category);
+      if (input && batch.operation === "reset")
+        changes.push("Revoke sessions and require password change");
+      if (input && batch.operation === "suspend")
+        changes.push("Revoke sessions and preserve assignments");
+      if (input && batch.operation === "reactivate")
+        changes.push("Restore sign-in with current valid assignments");
+      if (input && batch.operation === "deactivate")
+        changes.push(
+          "Revoke sessions and assignments and preserve identity history",
+        );
+      const consequences = input?.accountId
+        ? consequenceCounts.get(input.accountId)
+        : undefined;
+      if (consequences) {
+        const action = input?.combinedLifecycle ?? batch.operation;
+        if (actor.accountId === batch.actorId && action !== "reactivate")
+          changes.push(consequences.sessions + " current sessions");
+        if (
+          action === "deactivate" ||
+          action === "suspend" ||
+          action === "reactivate"
+        )
+          changes.push(
+            consequences.activeAssignments +
+              " current or scheduled assignments",
+          );
+        if (action === "deactivate" && consequences.delegations)
+          changes.push(
+            consequences.delegations + " visible dependent delegations",
+          );
+        if (
+          (action === "deactivate" || action === "suspend") &&
+          consequences.responsibilities
+        )
+          changes.push(
+            consequences.responsibilities + " active responsibilities",
+          );
+      }
+      if (input?.combinedLifecycle)
+        changes.push("Account lifecycle: " + input.combinedLifecycle);
+      if (input?.additionalUnits?.length)
+        changes.push(
+          "Add " +
+            input.additionalUnits.length +
+            " organizational affiliations",
+        );
+      if (input?.existingPersonAccount)
+        changes.push(
+          "Separate Parent account linked to an existing institutional person",
+        );
+      if (input?.reportingAccount)
+        changes.push("Create authorized reporting relationship");
+      if (input?.wards?.length)
+        changes.push(
+          `${input.wards.length} existing student relationship(s) will be created`,
+        );
       if (
         input?.previousFullName &&
         input.fullName &&
@@ -1612,6 +3060,8 @@ export class BulkService {
       if (input?.resetPassword)
         changes.push("Reset password & revoke sessions");
       if (input?.profileName) changes.push(`Grant: ${input.profileName}`);
+      if (input?.revocationKind)
+        changes.push("Revoke " + input.revocationKind + " assignment");
       if (input?.removalProfileName)
         changes.push(`Revoke: ${input.removalProfileName}`);
       return {
@@ -1621,6 +3071,13 @@ export class BulkService {
         category: input?.category,
         status: row.status,
         changes,
+        canEditExclusion: row.code !== "draft_exclusion",
+        canInspectIdentity: Boolean(
+          (batch.operation === "create" || batch.operation === "update") &&
+          input?.category &&
+          actor.iamCategories("iam.identity.view").includes(input.category) &&
+          (row.status === "ready" || row.status === "skipped"),
+        ),
         canInspectAccess: Boolean(
           row.status === "ready" &&
           input?.accountId &&
@@ -1654,24 +3111,103 @@ export class BulkService {
       throw new ConflictException(
         "Rows can only be excluded or restored while the review is still active.",
       );
-    const fromStatus = excluded ? "ready" : "skipped";
-    const toStatus = excluded ? "skipped" : "ready";
-    const updated = await this.db
-      .update(iamBatchRow)
-      .set({ status: toStatus })
+    await this.db.transaction(async (tx) => {
+      const [current] = await tx
+        .select()
+        .from(iamBatch)
+        .where(eq(iamBatch.id, id))
+        .for("update");
+      if (
+        !current ||
+        current.status !== "ready" ||
+        current.expiresAt <= new Date()
+      )
+        throw new ConflictException("This review is no longer editable.");
+      const updated = await tx
+        .update(iamBatchRow)
+        .set({
+          status: excluded
+            ? "skipped"
+            : sql`case when ${iamBatchRow.code} is not null then 'invalid' else 'ready' end`,
+        })
+        .where(
+          and(
+            eq(iamBatchRow.batchId, id),
+            eq(iamBatchRow.number, rowNumber),
+            excluded
+              ? inArray(iamBatchRow.status, ["ready", "invalid"])
+              : eq(iamBatchRow.status, "skipped"),
+            sql`${iamBatchRow.code} is distinct from 'draft_exclusion'`,
+          ),
+        )
+        .returning({ number: iamBatchRow.number });
+      if (!updated.length)
+        throw new ConflictException(
+          "This row cannot change state in its current status.",
+        );
+      await tx
+        .update(iamBatch)
+        .set({
+          settings: { ...configuration(current), reviewRevision: randomUUID() },
+        })
+        .where(eq(iamBatch.id, id));
+    });
+    return this.details(request, id);
+  }
+
+  async reuseTargets(request: FastifyRequest, batchId: string, next: string) {
+    const operation = operationValue(next);
+    if (operation === "create")
+      throw new BadRequestException("Choose an existing-account operation.");
+    const { batch } = await this.find(request, batchId);
+    if (batch.status === "processing" || batch.status === "ready")
+      throw new ConflictException("Wait for the current operation to finish.");
+    await this.operator(request, operation, true);
+    const accounts = await this.db
+      .selectDistinct({ id: iamBatchRow.targetAccountId })
+      .from(iamBatchRow)
       .where(
         and(
-          eq(iamBatchRow.batchId, id),
-          eq(iamBatchRow.number, rowNumber),
-          eq(iamBatchRow.status, fromStatus),
+          eq(iamBatchRow.batchId, batchId),
+          inArray(iamBatchRow.status, ["succeeded", "failed"]),
+          sql`${iamBatchRow.targetAccountId} is not null`,
         ),
       )
-      .returning({ number: iamBatchRow.number, status: iamBatchRow.status });
-    if (!updated.length)
-      throw new ConflictException(
-        "This row cannot change state in its current status.",
-      );
-    return this.details(request, id);
+      .limit(maxBulkRows);
+    if (!accounts.length) return { mode: "selected" as const, ids: [] };
+    return this.auth.review(
+      request,
+      bulkOperations[operation][0],
+      async ({ actor }, tx) => {
+        const targets = await selectedTargets(
+          tx,
+          actor,
+          {
+            mode: "selected",
+            ids: accounts.flatMap(({ id }) => (id ? [id] : [])),
+          },
+          this.auth.isDevelopment,
+        );
+        const eligible = targets.filter((target) => {
+          if (operation === "grant" || operation === "revoke")
+            return (
+              !target.protected &&
+              target.accountId !== actor.accountId &&
+              actor
+                .iamCategories(bulkOperations[operation][1])
+                .includes(target.category) &&
+              (!target.privileged || actor.superuser)
+            );
+          return (
+            canManageAccount(actor, bulkOperations[operation][1], target) &&
+            (operation !== "suspend" || target.status === "active") &&
+            (operation !== "reactivate" || target.status !== "active") &&
+            (operation !== "deactivate" || target.status !== "deactivated")
+          );
+        });
+        return { mode: "selected" as const, ids: selectionIds(eligible) };
+      },
+    );
   }
 
   async errorReport(request: FastifyRequest, id: string) {
@@ -1714,9 +3250,17 @@ export class BulkService {
     return this.db.transaction(
       async (tx) => {
         const records = await tx
-          .select({ row: iamBatchRow, category: identity.category })
+          .select({
+            row: iamBatchRow,
+            category: identity.category,
+            dbFullName: user.name,
+            dbRef: identity.institutionalReference,
+            dbProfile: identity.profile,
+            dbUsername: user.username,
+          })
           .from(iamBatchRow)
           .leftJoin(identity, eq(identity.userId, iamBatchRow.targetAccountId))
+          .leftJoin(user, eq(user.id, iamBatchRow.targetAccountId))
           .where(eq(iamBatchRow.batchId, id))
           .orderBy(iamBatchRow.number);
         if (
@@ -1729,6 +3273,60 @@ export class BulkService {
           throw unavailable();
         const counts = emptyCounts();
         for (const { row } of records) counts[row.status as BulkRowStatus]++;
+        const reportRowStatusLabel: Record<string, string> = {
+          ready: "Ready",
+          invalid: "Fix errors",
+          skipped: "Skipped",
+          succeeded: "Successful",
+          failed: "Failed",
+        };
+        const toReportRow = (entry: (typeof records)[number]) => {
+          const { row, category, dbFullName, dbRef, dbProfile, dbUsername } =
+            entry;
+          const input = rowInput(row);
+          const profileObj = (dbProfile ?? {}) as Record<string, unknown>;
+          const dbEmail =
+            (typeof profileObj.institutionalEmail === "string"
+              ? profileObj.institutionalEmail
+              : undefined) ??
+            (typeof profileObj.personalEmail === "string"
+              ? profileObj.personalEmail
+              : undefined) ??
+            (typeof profileObj.email === "string" ? profileObj.email : "");
+          const email =
+            input?.profile?.institutionalEmail ??
+            input?.profile?.personalEmail ??
+            input?.profile?.email ??
+            dbEmail;
+          return [
+            String(row.number),
+            input?.fullName ?? dbFullName ?? "",
+            input?.username ?? dbUsername ?? "",
+            row.resultReference ?? dbRef ?? input?.reference ?? "",
+            email,
+            input?.reference ?? "",
+            input?.category ?? category ?? settings.category ?? "",
+            input?.organizationCode ?? settings.organizationCode ?? "",
+            reportRowStatusLabel[row.status] ?? row.status,
+            row.code
+              ? (rowMessages[row.code as RowCode] ?? row.code)
+              : row.status === "succeeded"
+                ? "Completed"
+                : "",
+          ];
+        };
+        const reportHeadings = [
+          "Row",
+          "Full Name",
+          "Username",
+          "University ID",
+          "Email",
+          "Input Reference",
+          "Category",
+          "Affiliation",
+          "Result",
+          "Details / Reason",
+        ];
         const workbook = await writeWorkbookReport([
           {
             name: "Operation",
@@ -1742,11 +3340,18 @@ export class BulkService {
               ["Created", batch.createdAt.toISOString()],
               ["Completed", batch.completedAt?.toISOString() ?? ""],
               ["Retry of", batch.retryOf ?? ""],
-              ...Object.entries(counts).map(([label, count]) => [
-                label,
-                String(count),
-              ]),
+              ["Total records", String(records.length)],
+              ["Ready", String(counts.ready)],
+              ["Fix errors", String(counts.invalid)],
+              ["Skipped", String(counts.skipped)],
+              ["Successful", String(counts.succeeded)],
+              ["Failed", String(counts.failed)],
             ],
+          },
+          {
+            name: "All Records",
+            headings: reportHeadings,
+            rows: records.map((entry) => toReportRow(entry)),
           },
           ...[
             { name: "Successful records", statuses: ["succeeded"] },
@@ -1754,22 +3359,10 @@ export class BulkService {
             { name: "Skipped and remaining", statuses: ["skipped", "ready"] },
           ].map(({ name, statuses }) => ({
             name,
-            headings: [
-              "Row",
-              "Input reference",
-              "Result reference",
-              "Status",
-              "Reason",
-            ],
+            headings: reportHeadings,
             rows: records
               .filter(({ row }) => statuses.includes(row.status))
-              .map(({ row }) => [
-                String(row.number),
-                rowInput(row)?.reference ?? "",
-                row.resultReference ?? "",
-                row.status,
-                row.code ? (rowMessages[row.code as RowCode] ?? "") : "",
-              ]),
+              .map((entry) => toReportRow(entry)),
           })),
         ]);
         await tx.insert(iamHistory).values({
@@ -2089,11 +3682,63 @@ export class BulkService {
     });
   }
 
+  private async assertNoPriorSuccess(
+    tx: DatabaseTransaction,
+    batch: StoredBatch,
+  ) {
+    if (!batch.retryOf) return;
+    const { rows } = await tx.execute<{ duplicate: boolean }>(sql`
+      with recursive ancestors(id, retry_of) as (
+        select id, retry_of from ${iamBatch} where id = ${batch.id}
+        union all
+        select parent.id, parent.retry_of from ${iamBatch} parent
+        join ancestors child on child.retry_of = parent.id
+      ), lineage(id) as (
+        select id from ancestors where retry_of is null
+        union all
+        select child.id from ${iamBatch} child join lineage parent on child.retry_of = parent.id
+      )
+      select exists (
+        select 1 from ${iamBatchRow} current
+        join ${iamBatchRow} previous on previous.status = 'succeeded'
+          and previous.batch_id in (select id from lineage where id <> ${batch.id})
+          and case ${batch.operation}
+            when 'create' then previous.input->>'reference' = current.input->>'reference'
+            when 'revoke' then previous.input->>'assignmentId' = current.input->>'assignmentId'
+            when 'grant' then previous.target_account_id = current.target_account_id
+              and previous.input->>'profileId' = current.input->>'profileId'
+              and previous.input->'scope' = current.input->'scope'
+              and previous.input->>'startsAt' is not distinct from current.input->>'startsAt'
+              and previous.input->>'expiresAt' is not distinct from current.input->>'expiresAt'
+            else previous.target_account_id = current.target_account_id
+          end
+        where current.batch_id = ${batch.id} and current.status = 'ready'
+      ) as duplicate
+    `);
+    if (rows[0]?.duplicate)
+      throw new ConflictException(
+        "A record in this operation already succeeded in a related batch. Exclude it and review the remaining records.",
+      );
+  }
+
   private async assertFresh(
     tx: DatabaseTransaction,
     batch: StoredBatch,
     actor: EffectiveAccess,
   ) {
+    const formSettings = configuration(batch);
+    if (
+      batch.operation === "create" &&
+      formSettings.category &&
+      formSettings.formRevision
+    ) {
+      const [form] = await tx
+        .select({ revision: iamBulkOnboardingForm.revision })
+        .from(iamBulkOnboardingForm)
+        .where(eq(iamBulkOnboardingForm.category, formSettings.category));
+      if ((form?.revision ?? "default") !== formSettings.formRevision)
+        throw stale();
+    }
     const reviewed = batch.selection as ReturnType<typeof selectionSnapshot>;
     if (reviewed) {
       const current = selectionIds(
@@ -2226,6 +3871,23 @@ export class BulkService {
       )
         throw stale();
     }
+    if (
+      batch.operation === "create" &&
+      configuration(batch).category === "parent"
+    ) {
+      const { rows } = await tx.execute<{ stale: boolean }>(sql`
+        select exists (
+          select 1 from ${iamBatchRow} r
+          left join lateral jsonb_array_elements(r.input->'wards') as w(ward) on true
+          left join ${identity} student on student.user_id = w.ward->>'accountId'
+          where r.batch_id = ${batch.id} and r.status = 'ready'
+            and (student.revision is distinct from w.ward->>'revision'
+              or student.category is distinct from 'student' or student.state is distinct from 'active'
+              or student.synthetic or (w.ward->>'expiresAt')::timestamptz <= now())
+        ) as stale
+      `);
+      if (rows[0]?.stale) throw stale();
+    }
     if (batch.operation === "create") {
       const [collision] = await tx
         .execute<{ found: boolean }>(
@@ -2274,13 +3936,6 @@ export class BulkService {
     const requiresCredentials = usesCredentials(batch);
     this.active = true;
     try {
-      const counts = await this.counts(id);
-      if (!counts.ready)
-        throw new BadRequestException("There are no ready records to process.");
-      if (counts.invalid && body.excludeInvalid !== true)
-        throw new BadRequestException(
-          "Confirm that the invalid records will be excluded.",
-        );
       if (this.credentials.hasGenerated(id) && this.deliveries.size >= 4)
         throw new HttpException(
           "Collect previous one-time credential deliveries before starting another generated batch.",
@@ -2289,7 +3944,7 @@ export class BulkService {
       if (requiresCredentials && !this.credentials.has(id))
         throw safeCredentialError();
       const lease = randomUUID();
-      const running = await this.db.transaction(async (tx) => {
+      const { running, counts } = await this.db.transaction(async (tx) => {
         await tx.execute(sql`select pg_advisory_xact_lock(16273504)`);
         const actor = await this.operator(
           request,
@@ -2297,11 +3952,44 @@ export class BulkService {
           true,
         );
         if (batch.protectedChange && !actor.superuser) throw unavailable();
-        await this.assertFresh(tx, batch, actor);
+        const [current] = await tx
+          .select()
+          .from(iamBatch)
+          .where(eq(iamBatch.id, id))
+          .for("update");
+        if (
+          !current ||
+          current.status !== "ready" ||
+          current.expiresAt <= new Date()
+        )
+          throw new ConflictException("This review is no longer active.");
+        const { studioReview, reviewRevision } = configuration(current);
+        if (
+          (studioReview || body.reviewRevision !== undefined) &&
+          body.reviewRevision !== reviewRevision
+        )
+          throw new ConflictException(
+            "The reviewed records changed. Refresh the impact review and confirm again.",
+          );
+        const counts = await this.counts(id, tx);
+        if (!counts.ready)
+          throw new BadRequestException(
+            "There are no ready records to process.",
+          );
+        if (counts.invalid && body.excludeInvalid !== true)
+          throw new BadRequestException(
+            "Confirm that the invalid records will be excluded.",
+          );
+        await this.assertNoPriorSuccess(tx, current);
+        await this.assertFresh(tx, current, actor);
         const [updated] = await tx
           .update(iamBatch)
           .set({
             status: "processing",
+            settings: {
+              ...configuration(current),
+              processingStartedAt: new Date().toISOString(),
+            },
             lease,
             leaseUntil: new Date(Date.now() + leaseMs),
           })
@@ -2313,7 +4001,7 @@ export class BulkService {
           excluded: counts.invalid,
           ready: counts.ready,
         });
-        return updated;
+        return { running: updated, counts };
       });
       const credentials = requiresCredentials
         ? this.credentials.take(id)
@@ -2480,11 +4168,23 @@ export class BulkService {
               )
                 throw stale();
               if (input.assignmentId) {
-                const { assignment } = await bulkRevocation(
-                  tx,
-                  authority,
-                  input.assignmentId,
-                );
+                const source = input.revocationKind
+                  ? await this.assignments.reviewBulkRevocation(
+                      tx,
+                      authority,
+                      input.assignmentId,
+                    )
+                  : undefined;
+                if (
+                  source &&
+                  (source.kind !== input.revocationKind ||
+                    (source.kind === "assistant" &&
+                      source.assistantId !== input.assistantId))
+                )
+                  throw stale();
+                const { assignment } =
+                  source ??
+                  (await bulkRevocation(tx, authority, input.assignmentId));
                 if (
                   assignment.accountId !== input.accountId ||
                   assignmentState(assignment) !== input.assignmentState
@@ -2539,6 +4239,10 @@ export class BulkService {
                   accessExpiresAt: input.expiresAt,
                   username: input.username!,
                   category: input.category!,
+                  wards: input.wards,
+                  additionalUnits: input.additionalUnits,
+                  reportingAccount: input.reportingAccount,
+                  linkAccountId: input.existingPersonAccount?.id,
                   password: password!,
                   confirmPassword: password!,
                 },
@@ -2556,6 +4260,14 @@ export class BulkService {
                   affiliationUnitId: input.affiliationUnitId,
                   removeAssignmentId: input.assignmentId,
                   temporaryPassword: input.resetPassword ? password : undefined,
+                  wards: input.wards,
+                  lifecycle: input.combinedLifecycle
+                    ? {
+                        action: input.combinedLifecycle,
+                        reasonCode:
+                          configuration(batch).reasonCode ?? "operator_request",
+                      }
+                    : undefined,
                   access:
                     input.profileId && input.scope
                       ? {
@@ -2592,6 +4304,25 @@ export class BulkService {
                 },
                 hook,
               );
+            else if (
+              operation === "revoke" &&
+              input.revocationKind === "assistant" &&
+              input.assistantId
+            )
+              await this.assignments.endAssistantRelationship(
+                request,
+                input.assistantId,
+                hook,
+              );
+            else if (
+              operation === "revoke" &&
+              input.revocationKind === "temporary"
+            )
+              await this.assignments.revokeTemporary(
+                request,
+                input.assignmentId!,
+                hook,
+              );
             else if (operation === "revoke")
               await this.assignments.revoke(
                 request,
@@ -2606,7 +4337,8 @@ export class BulkService {
                 {
                   action: operation,
                   revision: input.revision!,
-                  reasonCode: "operator_request",
+                  reasonCode:
+                    configuration(batch).reasonCode ?? "operator_request",
                 },
                 hook,
               );
@@ -2872,6 +4604,12 @@ export class BulkService {
       return {
         number: row.number,
         cells,
+        existingPersonReference: input.existingPersonAccount?.reference,
+        relatedWards: input.wards?.map(({ reference, kind, expiresAt }) => ({
+          reference,
+          kind,
+          expiresAt,
+        })),
         attributes: input.attributeCells,
         operation: input.operationOverrides,
         resetRequested: input.resetPassword,

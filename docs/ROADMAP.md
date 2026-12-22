@@ -28,3 +28,5 @@ Phase 00 is closed. Phase 01 and Stages 02.1 through 02.4 were accepted for firs
 - Follow the [progressive planning policy](../AGENDA.md#progressive-planning-policy) for phase kickoff, implementation agreement, review, and closure.
 
 The owner accepted Phase 01 and Stages 02.1 through 02.6 for local development. Stage 02.7 completes the Fusion IAM experience redesign, full interactive Access Intelligence, backend optimization, and Phase 02 verification; see its [completion report](phases/phase-02/02.7-COMPLETION.md). Phase 02 awaits final owner acceptance prior to beginning Phase 03.
+
+Stage 02.8 is an approved post-acceptance enhancement to Fusion IAM Bulk Management. Track its coverage and verification in the [Stage 02.8 ledger](phases/phase-02/02.8-COMPLETION.md). Phase 02 acceptance remains in effect.

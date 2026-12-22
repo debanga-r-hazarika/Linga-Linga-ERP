@@ -11,12 +11,14 @@ import {
   assistantRelationship,
   identity,
   identityAffiliation,
+  identityRelationship,
   organizationalUnit,
   universityIdRule,
   user,
   type DatabaseTransaction,
 } from "@great/database";
-import { identityProfileFields } from "@great/shared";
+import { bulkInputColumns, identityProfileFields } from "@great/shared";
+import { parentWardResolver } from "./parent-onboarding.js";
 import { identityProfilePatch } from "./identity-profile.js";
 import type {
   AccountStatus,
@@ -45,6 +47,8 @@ import {
   credentialOperation,
   dateValue,
   scopeValue,
+  wardSettings,
+  correctableRowCodes,
   ultraProfile,
   uuidPattern,
   type BulkInput,
@@ -203,6 +207,199 @@ export async function validateRows(
   const byReference = new Map(
     targets.map((target) => [target.reference, target]),
   );
+  const parentRelationships =
+    (operation === "create" || operation === "update") &&
+    settings.category === "parent";
+  const wardOverrides = new Map<
+    number,
+    import("@great/shared").BulkWard[] | null
+  >();
+  if (parentRelationships) {
+    for (const record of records) {
+      if (!record.relatedWards?.length && !record.wardFields?.some(Boolean))
+        continue;
+      const [ids, kind, expiresAt] = record.wardFields ?? [];
+      try {
+        const parsed = wardSettings(
+          record.relatedWards ??
+            (ids ?? "").split("|").map((reference) => ({
+              reference: reference.trim(),
+              kind: kind?.trim().toLowerCase() || "parent",
+              expiresAt: expiresAt?.trim() || undefined,
+            })),
+        );
+        wardOverrides.set(record.number, parsed ?? null);
+      } catch {
+        wardOverrides.set(record.number, null);
+      }
+    }
+  }
+  const resolveWards = parentRelationships
+    ? await parentWardResolver(tx, authority, [
+        ...(settings.wards ?? []).map(({ reference }) => reference),
+        ...Array.from(wardOverrides.values()).flatMap((wards) =>
+          (wards ?? []).map(({ reference }) => reference),
+        ),
+      ])
+    : undefined;
+  const commonWards = resolveWards?.(settings.wards);
+  const parentIds =
+    parentRelationships && operation === "update"
+      ? targets
+          .filter(({ category }) => category === "parent")
+          .map(({ accountId }) => accountId)
+      : [];
+  const wardConflicts = new Set(
+    parentIds.length && (settings.wards?.length || wardOverrides.size)
+      ? (
+          await tx
+            .select({
+              parent: identityRelationship.accountId,
+              ward: identityRelationship.relatedId,
+            })
+            .from(identityRelationship)
+            .where(
+              and(
+                inArray(identityRelationship.accountId, parentIds),
+                inArray(identityRelationship.kind, ["parent", "guardian"]),
+                sql`${identityRelationship.endedAt} is null and (${identityRelationship.expiresAt} is null or ${identityRelationship.expiresAt} > statement_timestamp())`,
+              ),
+            )
+        ).map(({ parent, ward }) => JSON.stringify([parent, ward]))
+      : [],
+  );
+  const deltaTargets =
+    operation === "update"
+      ? [
+          ...new Set(
+            records.flatMap(({ cells, attributes }) => {
+              const target = byReference.get(cells[0]?.trim() ?? "");
+              return target &&
+                canManageAccount(
+                  authority.actor,
+                  "iam.account.update",
+                  target,
+                ) &&
+                Object.values(attributes ?? {}).some((value) =>
+                  /^#(?:APPEND|REMOVE):/u.test(value.trim()),
+                )
+                ? [target.accountId]
+                : [];
+            }),
+          ),
+        ]
+      : [];
+  const existingAttributes = new Map(
+    deltaTargets.length
+      ? (
+          await tx
+            .select({ id: identity.userId, attributes: identity.attributes })
+            .from(identity)
+            .where(inArray(identity.userId, deltaTargets))
+        ).map(({ id, attributes }) => [id, attributes])
+      : [],
+  );
+  let additionalUnits: BulkInput["additionalUnits"];
+  let reportingAccount: BulkInput["reportingAccount"];
+  if (operation === "create" && settings.category) {
+    if (settings.additionalUnitCodes?.length) {
+      authority.assertCategory("iam.affiliation.manage", settings.category);
+      const visible = authority.actor.iamCategories("iam.organization.view");
+      const units = await tx
+        .select()
+        .from(organizationalUnit)
+        .where(inArray(organizationalUnit.code, settings.additionalUnitCodes));
+      if (
+        units.length !== settings.additionalUnitCodes.length ||
+        units.some(
+          (unit) =>
+            unit.archivedAt ||
+            !unit.applicableCategories.includes(settings.category!) ||
+            !unit.applicableCategories.every((category) =>
+              visible.includes(category),
+            ),
+        )
+      )
+        throw new BadRequestException(
+          "Choose authorized active additional affiliations for the onboarding category.",
+        );
+      additionalUnits = units.map(({ id, revision }) => ({ id, revision }));
+    }
+    if (settings.reportingReference) {
+      authority.assertCategory(
+        "iam.identity-relationships.manage",
+        settings.category,
+      );
+      authority.assertCategory(
+        "iam.identity-sensitive.edit",
+        settings.category,
+      );
+      const [manager] = await tx
+        .select({ id: identity.userId, revision: identity.revision })
+        .from(identity)
+        .where(
+          and(
+            eq(identity.institutionalReference, settings.reportingReference),
+            eq(identity.synthetic, false),
+          ),
+        );
+      if (!manager)
+        throw new BadRequestException(
+          "Choose an authorized current reporting account.",
+        );
+      const target = await authority.target(manager.id);
+      authority.assertCategory("iam.directory.view", target.category);
+      authority.assertCategory(
+        "iam.identity-relationships.manage",
+        target.category,
+      );
+      authority.assertCategory("iam.identity-sensitive.view", target.category);
+      if (
+        !["staff", "faculty", "executive"].includes(target.category) ||
+        target.state !== "active" ||
+        (target.privileged && !authority.actor.superuser)
+      )
+        throw new BadRequestException(
+          "Choose an authorized current reporting account.",
+        );
+      reportingAccount = manager;
+    }
+  }
+  const samePersonReferences =
+    parentRelationships && operation === "create"
+      ? [
+          ...new Set(
+            records.flatMap(({ existingPersonReference }) =>
+              existingPersonReference ? [existingPersonReference] : [],
+            ),
+          ),
+        ]
+      : [];
+  const samePersonRecords = samePersonReferences.length
+    ? await tx
+        .select({
+          id: identity.userId,
+          reference: identity.institutionalReference,
+          existingParent: sql<boolean>`exists(select 1 from ${identity} parent where parent.person_id = institutional_identity.person_id and parent.category = 'parent')`,
+        })
+        .from(identity)
+        .where(
+          and(
+            eq(identity.category, "staff"),
+            eq(identity.state, "active"),
+            eq(identity.synthetic, false),
+            authority.actor.whereIamAccounts(
+              "iam.directory.view",
+              sql`${identity.category}`,
+            ),
+            inArray(identity.institutionalReference, samePersonReferences),
+          ),
+        )
+    : [];
+  const bySamePerson = new Map(
+    samePersonRecords.map((item) => [item.reference, item]),
+  );
+  const linkedPeople = new Set<string>();
   const result: ValidatedRow[] = [];
   const seen = new Set<string>();
   const passwordRows = new Map<string, number[]>();
@@ -484,7 +681,10 @@ export async function validateRows(
   >();
   const expectedRevocations = new Map<
     string,
-    typeof accessAssignment.$inferSelect
+    {
+      assignment: typeof accessAssignment.$inferSelect;
+      assistant: string | null;
+    }
   >();
   if (operation === "revoke") {
     const ids = [
@@ -496,12 +696,28 @@ export async function validateRows(
       ),
     ];
     if (ids.length) {
-      const assignments = await tx
-        .select()
+      const selected = await tx
+        .select({
+          assignment: accessAssignment,
+          assistant: assistantRelationship.id,
+        })
         .from(accessAssignment)
-        .where(and(inArray(accessAssignment.id, ids), directWithoutAssistant));
-      for (const assignment of assignments)
-        expectedRevocations.set(assignment.id, assignment);
+        .leftJoin(
+          assistantRelationship,
+          and(
+            eq(assistantRelationship.assignmentId, accessAssignment.id),
+            sql`${assistantRelationship.endedAt} is null`,
+          ),
+        )
+        .where(
+          and(
+            inArray(accessAssignment.id, ids),
+            sql`${accessAssignment.revokedAt} is null
+          and (${accessAssignment.expiresAt} is null or ${accessAssignment.expiresAt} > statement_timestamp())`,
+          ),
+        );
+      for (const item of selected)
+        expectedRevocations.set(item.assignment.id, item);
     }
   }
   if (operation === "grant" && targets.length) {
@@ -586,7 +802,59 @@ export async function validateRows(
     const fail = (code: RowCode, status: BulkRowStatus = "invalid") => {
       row.code = code;
       row.status = status;
+      if (status === "invalid") {
+        const ref =
+          operation === "create"
+            ? (record.cells[1] ?? "").trim()
+            : (record.cells[0] ?? "").trim();
+        row.input = {
+          reference: ref,
+          category: settings.category,
+          fullName:
+            operation === "create" || operation === "update"
+              ? (record.cells[0] ?? "").trim() || undefined
+              : undefined,
+          username:
+            operation === "create"
+              ? (record.cells[2] ?? "").trim() || undefined
+              : undefined,
+          organizationCode:
+            operation === "create"
+              ? (record.cells[4] ?? "").trim() || settings.organizationCode
+              : undefined,
+          ...(record.profile && Object.keys(record.profile).length
+            ? { profile: record.profile }
+            : {}),
+          ...(record.attributes && Object.keys(record.attributes).length
+            ? { attributeCells: record.attributes }
+            : {}),
+          ...(correctableRowCodes.has(code) &&
+          !record.resetInput &&
+          !record.wardFields?.some(Boolean) &&
+          !record.relatedWards?.length
+            ? {
+                correctionCells: bulkInputColumns[operation].map(
+                  (heading, index) =>
+                    heading === "Temporary Password"
+                      ? ""
+                      : (record.cells[index] ?? ""),
+                ),
+              }
+            : {}),
+        };
+      }
     };
+    if (
+      record.cells.some(
+        (cell) =>
+          /^EXAMPLE � DO NOT IMPORT$/iu.test(cell.trim()) ||
+          /^DEMO-000[123]$/iu.test(cell.trim()) ||
+          /^example\.user[123]$/iu.test(cell.trim()),
+      )
+    ) {
+      fail("demonstration");
+      continue;
+    }
     if (record.invalidCell) {
       fail("cell_type");
       continue;
@@ -656,7 +924,40 @@ export async function validateRows(
       }
     }
     if (operation === "create") {
+      if (parentRelationships) {
+        const wards = wardOverrides.has(record.number)
+          ? resolveWards?.(wardOverrides.get(record.number) ?? undefined)
+          : commonWards;
+        if (!wards?.length) {
+          fail("invalid_relationship");
+          continue;
+        }
+        input.wards = wards;
+      }
+      if (record.existingPersonReference) {
+        const item = bySamePerson.get(record.existingPersonReference);
+        if (!item) {
+          fail("unavailable");
+          continue;
+        }
+        try {
+          await authority.assertPersonLink(item.id);
+        } catch {
+          fail("unavailable");
+          continue;
+        }
+        if (item.existingParent || linkedPeople.has(item.id)) {
+          fail("existing_parent");
+          continue;
+        }
+        input.existingPersonAccount = {
+          id: item.id,
+          reference: item.reference,
+        };
+      }
       input.category = settings.category;
+      input.additionalUnits = additionalUnits;
+      input.reportingAccount = reportingAccount;
       input.baselineRevision = baselineRevision;
       input.idRuleRevision = idRule!.revision;
       if (onboardingGrant) Object.assign(input, onboardingGrant);
@@ -677,7 +978,6 @@ export async function validateRows(
         if (
           !unit ||
           unit.archivedAt ||
-          unit.unitType !== idRule!.organizationType ||
           unit.code.includes(idRule!.separator) ||
           !unit.applicableCategories.includes(settings.category!) ||
           !unit.applicableCategories.every((category) =>
@@ -843,8 +1143,8 @@ export async function validateRows(
         const supplied = Object.entries({
           ...settings.commonProfile,
           ...Object.fromEntries(
-            Object.entries(record.profile ?? {}).filter(([, value]) =>
-              value.trim(),
+            Object.entries(record.profile ?? {}).filter(
+              ([, value]) => value.trim() && value.trim() !== "#KEEP",
             ),
           ),
         });
@@ -860,7 +1160,11 @@ export async function validateRows(
         const normalized = Object.fromEntries(
           supplied.map(([key, value]) => [
             key,
-            value.trim() === "#CLEAR" ? "" : value,
+            value.trim() === "#CLEAR"
+              ? ""
+              : value.trim().startsWith("#REPLACE:")
+                ? value.trim().slice(9)
+                : value,
           ]),
         );
         if (Object.keys(normalized).length) {
@@ -870,6 +1174,23 @@ export async function validateRows(
       } catch {
         fail("invalid_attributes");
         continue;
+      }
+    }
+    if (
+      operation === "create" &&
+      input.fullName &&
+      input.category &&
+      !input.profile?.preferredName
+    ) {
+      try {
+        const withPreferred = {
+          ...input.profile,
+          preferredName: input.fullName,
+        };
+        identityProfilePatch(withPreferred, authority.actor, input.category);
+        input.profile = withPreferred;
+      } catch {
+        // Actor may not have permission to write preferredName; keep profile as-is.
       }
     }
     if (
@@ -883,6 +1204,7 @@ export async function validateRows(
           record.attributes ?? {},
           authority.actor,
           category,
+          target ? existingAttributes.get(target.accountId) : undefined,
         );
         validateIdentityAttributes(
           definitions,
@@ -905,8 +1227,24 @@ export async function validateRows(
             attributeRevision(definitions, category),
           );
         input.attributeRevision = definitionVersions.get(category);
-      } catch {
-        fail("invalid_attributes");
+      } catch (error) {
+        fail(
+          error instanceof ForbiddenException
+            ? "unavailable"
+            : "invalid_attributes",
+        );
+        if (error instanceof BadRequestException) {
+          const problem = error.getResponse();
+          if (
+            typeof problem === "object" &&
+            "message" in problem &&
+            typeof problem.message === "string"
+          )
+            row.input = {
+              ...(row.input ?? { reference: "" }),
+              issueMessage: problem.message,
+            };
+        }
         continue;
       }
     }
@@ -940,7 +1278,8 @@ export async function validateRows(
     }
     if (credentialOperation(operation)) {
       const supplied = operation === "create" ? fourth : second;
-      const generated = generateCredentials && !supplied;
+      const generated =
+        supplied.trim() === "GENERATE" || (generateCredentials && !supplied);
       const password = generated
         ? "Erp." + randomBytes(24).toString("base64url")
         : supplied;
@@ -957,6 +1296,61 @@ export async function validateRows(
       row.password = password;
     }
     if (
+      operation === "update" &&
+      parentRelationships &&
+      target?.category === "parent" &&
+      (wardOverrides.has(record.number) || settings.wards?.length)
+    ) {
+      const wards = wardOverrides.has(record.number)
+        ? resolveWards?.(wardOverrides.get(record.number) ?? undefined)
+        : commonWards;
+      if (
+        !wards?.length ||
+        wards.some((ward) =>
+          wardConflicts.has(JSON.stringify([target.accountId, ward.accountId])),
+        )
+      ) {
+        fail("invalid_relationship");
+        continue;
+      }
+      input.wards = wards;
+    }
+    const proposedLifecycle = choice(
+      record.operation?.lifecycle,
+      settings.combinedLifecycle,
+    );
+    if (operation === "update" && proposedLifecycle && target) {
+      if (
+        proposedLifecycle !== "reactivate" &&
+        proposedLifecycle !== "deactivate" &&
+        proposedLifecycle !== "suspend"
+      ) {
+        fail("incompatible_actions");
+        continue;
+      }
+      if (input.profileId || input.assignmentId || input.resetPassword) {
+        fail("incompatible_actions");
+        row.password = undefined;
+        row.generatedCredential = undefined;
+        continue;
+      }
+      const lifecycle = proposedLifecycle;
+      const permission = bulkOperations[lifecycle][1];
+      if (!canManageAccount(authority.actor, permission, target)) {
+        fail("unavailable");
+        continue;
+      }
+      if (
+        (lifecycle === "reactivate" && target.status === "active") ||
+        (lifecycle === "suspend" && target.status !== "active") ||
+        (lifecycle === "deactivate" && target.status === "deactivated")
+      ) {
+        fail("no_change");
+        continue;
+      }
+      input.combinedLifecycle = lifecycle;
+    }
+    if (
       (operation === "update" &&
         !input.attributes &&
         !input.profile &&
@@ -964,6 +1358,8 @@ export async function validateRows(
         !input.profileId &&
         !input.assignmentId &&
         !input.resetPassword &&
+        !input.combinedLifecycle &&
+        !input.wards?.length &&
         input.fullName === target?.fullName) ||
       (operation === "suspend" && target?.status === "suspended") ||
       (operation === "reactivate" && target?.status === "active") ||
@@ -1064,10 +1460,20 @@ export async function validateRows(
         continue;
       }
       try {
-        const assignment = expectedRevocations.get(id);
-        if (!assignment) {
+        const candidate = expectedRevocations.get(id);
+        if (!candidate) {
           fail("invalid_assignment");
           continue;
+        }
+        const { assignment } = candidate;
+        if (assignment.sourceAssignmentId || candidate.assistant) {
+          const type = await assignments.reviewBulkRevocation(
+            tx,
+            authority,
+            id,
+          );
+          input.revocationKind = type.kind;
+          if (type.kind === "assistant") input.assistantId = type.assistantId;
         }
         if (assignment.accountId !== input.accountId) {
           fail("unavailable");
@@ -1111,20 +1517,24 @@ export async function validateRows(
       continue;
     }
     seen.add(key);
+    if (input.existingPersonAccount)
+      linkedPeople.add(input.existingPersonAccount.id);
     if (input.username) usernames.add(input.username);
     row.input = input;
     row.status = "ready";
   }
+  const readyRows = new Set(
+    result
+      .filter(({ status }) => status === "ready")
+      .map(({ number }) => number),
+  );
   return {
     rows: result,
     warnings: [...passwordRows.values()]
       .filter((numbers) => numbers.length > 1)
       .map((numbers) => ({
         code: "shared_temporary_password" as const,
-        rows: numbers.filter(
-          (number) =>
-            result.find((row) => row.number === number)?.status === "ready",
-        ),
+        rows: numbers.filter((number) => readyRows.has(number)),
       }))
       .filter((warning) => warning.rows.length > 1),
   };

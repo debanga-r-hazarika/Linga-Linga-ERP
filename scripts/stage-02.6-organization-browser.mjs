@@ -109,6 +109,10 @@ try {
     path: resolve(".tools/stage-02.6/configuration-mobile.png"),
   });
   await page.setViewportSize({ width: 1440, height: 950 });
+  await page.keyboard.press("Escape");
+  await page
+    .getByRole("dialog", { name: "Create organizational unit" })
+    .waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "Table view" }).click();
   const unitRow = page
     .getByRole("row")
@@ -172,9 +176,7 @@ try {
     .getByRole("heading", { name: "Create User", exact: true })
     .waitFor();
   await page.getByLabel("Identity category").selectOption("parent");
-  await page
-    .getByText("University ID is allocated when the account is created.")
-    .waitFor();
+  await page.getByText(/University ID format:/u).waitFor();
   await page.getByLabel("Full name").fill("Generated Parent");
   await page
     .getByLabel("Username", { exact: true })

@@ -90,8 +90,7 @@ export default function CreateUserPage() {
     pageSize: "200",
     page: String(organizationPage),
   });
-  if (rule?.organizationType)
-    organizationParams.set("unitType", rule.organizationType);
+  if (category) organizationParams.set("category", category);
   if (organizationSearch.trim())
     organizationParams.set("search", organizationSearch.trim());
   const organizations = useIamWorkspace<{
@@ -99,13 +98,15 @@ export default function CreateUserPage() {
       id: string;
       name: string;
       code: string;
+      unitType: string;
+      customType?: string | null;
       applicableCategories: IdentityCategory[];
     }[];
     count: number;
     pageSize: number;
   }>(
     "configuration/organization?" + organizationParams,
-    Boolean(rule?.organizationType),
+    Boolean(category && rule?.organizationType),
   );
   const [fullName, setFullName] = useState<string>();
   const name = fullName ?? source.data?.fullName ?? "";
@@ -508,11 +509,27 @@ export default function CreateUserPage() {
                               category &&
                               item.applicableCategories.includes(category),
                           )
-                          .map((item) => (
-                            <option key={item.id} value={item.id}>
-                              {item.name} ({item.code})
-                            </option>
-                          ))}
+                          .map((item) => {
+                            const typeLabels: Record<string, string> = {
+                              institution: "Institution",
+                              administrative_department:
+                                "Administrative department",
+                              school: "School / Faculty / Education Dept",
+                              programme: "Programme",
+                              executive_office: "Executive office",
+                              other: "Other",
+                            };
+                            const typeText =
+                              item.unitType === "other" &&
+                              item.customType?.trim()
+                                ? item.customType.trim()
+                                : (typeLabels[item.unitType] ?? item.unitType);
+                            return (
+                              <option key={item.id} value={item.id}>
+                                {item.name} ({item.code}) · {typeText}
+                              </option>
+                            );
+                          })}
                       </select>
                     </label>
                     {errors.organizationId && (

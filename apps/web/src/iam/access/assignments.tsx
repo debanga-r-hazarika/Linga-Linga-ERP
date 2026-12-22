@@ -15,6 +15,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router";
 import type {
   AccessSimulationResult,
+  AccountStatus,
   AssignmentLandscapeItem,
   IdentityCategory,
   ResourceScope,
@@ -27,7 +28,7 @@ import {
   userError,
   userHref,
 } from "../api";
-import { AccessStatusPill } from "../components";
+import { AccessStatusPill, StatusBadge } from "../components";
 import { ChartCard, DiffMetricStrip, DonutSummary } from "../charts";
 import { WorkflowSteps } from "../workspace-components";
 import {
@@ -114,7 +115,12 @@ function PersonPicker({
                     aria-pressed={value === person.accountId}
                     onClick={() => choose(person)}
                   >
-                    <strong>{person.fullName}</strong>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <strong>{person.fullName}</strong>
+                      {person.status !== "active" && (
+                        <StatusBadge status={person.status} />
+                      )}
+                    </div>
                     <span>
                       {person.institutionalReference} ·{" "}
                       {categoryLabels[person.category]}
@@ -1041,20 +1047,27 @@ function AssignmentLandscape({
                 {items.map((item) => (
                   <tr key={item.id}>
                     <th scope="row">
-                      <button
-                        type="button"
-                        className="iam-quiet-link"
-                        onClick={() =>
-                          onSelectUser({
-                            accountId: item.accountId,
-                            fullName: item.fullName,
-                            institutionalReference: item.institutionalReference,
-                            category: item.category,
-                          })
-                        }
-                      >
-                        {item.fullName}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          className="iam-quiet-link"
+                          onClick={() =>
+                            onSelectUser({
+                              accountId: item.accountId,
+                              fullName: item.fullName,
+                              institutionalReference:
+                                item.institutionalReference,
+                              category: item.category,
+                            })
+                          }
+                        >
+                          {item.fullName}
+                        </button>
+                        {item.accountStatus &&
+                          item.accountStatus !== "active" && (
+                            <StatusBadge status={item.accountStatus} />
+                          )}
+                      </div>
                       <small className="iam-muted">
                         <code>{item.institutionalReference}</code> ·{" "}
                         {categoryLabels[item.category]}
@@ -1249,17 +1262,20 @@ export default function AssignmentsPage() {
               <section className="iam-panel iam-section">
                 <div className="access-section-header">
                   <div>
-                    <Link
-                      to={userHref(account.accountId)}
-                      className="iam-quiet-link inline-flex items-center gap-1.5"
-                    >
-                      <UserRound
-                        size={15}
-                        strokeWidth={1.65}
-                        aria-hidden="true"
-                      />
-                      <span>{account.name}</span>
-                    </Link>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Link
+                        to={userHref(account.accountId)}
+                        className="iam-quiet-link inline-flex items-center gap-1.5"
+                      >
+                        <UserRound
+                          size={15}
+                          strokeWidth={1.65}
+                          aria-hidden="true"
+                        />
+                        <span>{account.name}</span>
+                      </Link>
+                      <StatusBadge status={account.state as AccountStatus} />
+                    </div>
                     <p className="mt-0.5">
                       <span className="iam-identifier">
                         {account.reference}
@@ -1277,6 +1293,13 @@ export default function AssignmentsPage() {
                     </Button>
                   )}
                 </div>
+                {account.state !== "active" && (
+                  <Feedback tone="warning">
+                    This account is currently {account.state}. Access
+                    assignments remain on record but do not grant access while{" "}
+                    {account.state}.
+                  </Feedback>
+                )}
                 <div className="access-default-strip">
                   <ShieldCheck
                     size={17}

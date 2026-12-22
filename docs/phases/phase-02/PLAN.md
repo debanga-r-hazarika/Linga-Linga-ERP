@@ -1,6 +1,6 @@
 # Phase 02 — Fusion IAM
 
-The owner accepted Phase 01 and Stages 02.1 through 02.6 for local development. Stage 02.7 (the final Phase 02 experience redesign, Access Intelligence, institutional-scale performance optimization, and closure verification) is now complete and awaiting final Phase 02 owner acceptance.
+The owner accepted Phase 01 and Stages 02.1 through 02.7 for local development and closed Phase 02. See [HANDOFF.md](../../../HANDOFF.md) for the latest independent check and outstanding follow-up.
 
 Fusion IAM serves a university team of two or three IT operators. Each university has its own deployment and database, sized for 10,000 or more students plus staff, faculty, executives and parents. Use the existing NestJS modular monolith, PostgreSQL, Drizzle and Better Auth. Keep academic, finance, HR, admissions and portal decisions with their owning modules. See [AGENDA](../../../AGENDA.md) and [DESIGN](../../../DESIGN.md).
 
@@ -62,3 +62,7 @@ Apply [the design acceptance guidance](../../../DESIGN.md#performance-and-accept
 ### Stage 02.7 Access Intelligence, Experience Redesign & Phase Closure
 
 The approved [Stage 02.7 specification](02.7-SPECIFICATION.md) governs the complete Crimson Chancellor redesign of all eight Fusion IAM workspaces, rename of Activity History to Audit Logs, connected Organizational Hierarchy Explorer, Visual University ID Format Designer, adaptive 6-stage Bulk and Assignment builders, central-engine Access Intelligence (graph, matrix, comparison, timeline, simulator), institutional-scale cohort/cache optimizations, and Phase 02 closure. See [the completion report](02.7-COMPLETION.md) for final implementation coverage, benchmark results, accessibility/screenshot evidence, limitations, and acceptance recommendation.
+
+### Stage 02.8 post-acceptance enhancement
+
+The owner authorized the [Bulk Operations Studio specification](02.8-SPECIFICATION.md). Implementation and verification are tracked in the [Stage 02.8 ledger](02.8-COMPLETION.md). Phase 02 acceptance remains in place.

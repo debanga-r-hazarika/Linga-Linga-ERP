@@ -114,7 +114,7 @@ export async function userManagementTest(port, configureAuthorization) {
       Object.keys(openapi.paths).filter((key) =>
         key.startsWith("/api/iam/users"),
       ).length,
-      12,
+      13,
     );
     return {
       app,

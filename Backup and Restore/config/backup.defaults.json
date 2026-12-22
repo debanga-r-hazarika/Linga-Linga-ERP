@@ -1,0 +1,44 @@
+{
+  "formatVersion": "1.0.0",
+  "productName": "THE-GREAT-ERP",
+  "defaultApiPort": 3001,
+  "defaultWebPort": 5173,
+  "minimumFreeSpaceMb": {
+    "template": 500,
+    "full": 2048,
+    "setup": 2048
+  },
+  "excludedDirectories": [
+    "node_modules",
+    ".git",
+    "dist",
+    "build",
+    "coverage",
+    ".tools",
+    ".pnpm-store",
+    "playwright-report",
+    "test-results",
+    ".vite",
+    ".turbo",
+    "Backup and Restore\\logs",
+    "Backup and Restore\\staging"
+  ],
+  "excludedFilePatterns": [
+    "*.tsbuildinfo",
+    "*.log",
+    "*.dump",
+    "*.backup",
+    "*.sql.gz",
+    "pgpass.conf",
+    ".DS_Store",
+    "Thumbs.db"
+  ],
+  "excludedEnvFiles": [
+    ".env",
+    ".env.local",
+    ".env.development.local",
+    ".env.production.local",
+    ".env.test.local"
+  ],
+  "persistentDataDirectories": ["uploads", "storage"]
+}

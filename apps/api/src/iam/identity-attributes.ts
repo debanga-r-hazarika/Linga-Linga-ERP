@@ -171,6 +171,7 @@ export function bulkAttributeValues(
   cells: Record<string, string>,
   actor: EffectiveAccess,
   category: IdentityCategory,
+  existing?: AttributeValues,
 ) {
   const allowed = new Map(
     readableAttributes(definitions, actor, category)
@@ -179,19 +180,48 @@ export function bulkAttributeValues(
   );
   return Object.fromEntries(
     Object.entries(cells)
-      .filter(([, value]) => value.trim())
+      .filter(([, value]) => value.trim() && value.trim() !== "#KEEP")
       .map(([key, value]) => {
         const definition = allowed.get(key);
         if (!definition)
           throw new BadRequestException(
             "This custom field is unavailable for import.",
           );
-        const raw = value.trim();
+        const input = value.trim();
+        const action = /^(#APPEND|#REMOVE|#REPLACE):/u.exec(input)?.[1];
+        const raw = action ? input.slice(action.length + 1).trim() : input;
+        if (action === "#APPEND" || action === "#REMOVE") {
+          if (definition.type !== "multiselect" || !existing)
+            throw new BadRequestException(
+              "Append and remove require an existing multiselect field.",
+            );
+          const current = existing[key];
+          const values = Array.isArray(current) ? current : [];
+          const changed = raw
+            .split("|")
+            .map((item) => item.trim())
+            .filter(Boolean);
+          if (
+            !changed.length ||
+            changed.some((item) => !definition.options.includes(item))
+          )
+            throw new BadRequestException(
+              "Select valid values for the multiselect change.",
+            );
+          return [
+            key,
+            action === "#APPEND"
+              ? [...new Set([...values, ...changed])]
+              : values.filter((item) => !changed.includes(item)),
+          ];
+        }
         const parsed =
-          raw === "#CLEAR"
+          !action && raw === "#CLEAR"
             ? null
             : definition.type === "number"
-              ? Number(raw)
+              ? /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/iu.test(raw)
+                ? Number(raw)
+                : raw
               : definition.type === "boolean"
                 ? raw.toLowerCase() === "true"
                   ? true

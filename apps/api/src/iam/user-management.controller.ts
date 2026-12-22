@@ -27,6 +27,7 @@ import {
 } from "@nestjs/swagger";
 import { Type } from "class-transformer";
 import {
+  IsBoolean,
   IsIn,
   IsInt,
   IsObject,
@@ -193,6 +194,10 @@ class DirectoryQuery {
   @IsString()
   @MaxLength(4096)
   criteria?: string;
+  @ApiPropertyOptional({ enum: ["true", "false"] })
+  @IsOptional()
+  @IsIn(["true", "false"])
+  showHidden?: "true" | "false";
   @ApiPropertyOptional({ enum: sorts })
   @IsOptional()
   @IsIn(sorts)
@@ -382,6 +387,18 @@ class ResetPasswordBody
   @MaxLength(128)
   revision!: string;
 }
+class DirectoryVisibilityBody {
+  @ApiProperty()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(128)
+  revision!: string;
+  @ApiProperty()
+  @Type(() => Boolean)
+  @IsBoolean()
+  hidden!: boolean;
+}
+
 class LifecycleBody {
   @ApiProperty({ enum: lifecycleActions })
   @IsIn(lifecycleActions)
@@ -581,6 +598,19 @@ export class UserManagementController {
     @Body() body: ResetPasswordBody,
   ) {
     return this.users.reset(request, params.id, body);
+  }
+
+  @Patch(":id/visibility")
+  @ApiOperation({
+    summary: "Hide or unhide an authorized account in Central Directory",
+  })
+  @ApiNoContentResponse()
+  visibility(
+    @Req() request: FastifyRequest,
+    @Param() params: AccountParam,
+    @Body() body: DirectoryVisibilityBody,
+  ) {
+    return this.users.setDirectoryVisibility(request, params.id, body);
   }
 
   @Post(":id/lifecycle")

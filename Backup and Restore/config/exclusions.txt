@@ -1,0 +1,19 @@
+# Non-sensitive exclusion reference for Master Template Backup
+node_modules/
+dist/
+coverage/
+.tools/
+.pnpm-store/
+playwright-report/
+test-results/
+*.tsbuildinfo
+*.log
+*.dump
+*.backup
+*.sql.gz
+pgpass.conf
+.env
+.env.* (except .env.example)
+*.local
+.DS_Store
+Thumbs.db

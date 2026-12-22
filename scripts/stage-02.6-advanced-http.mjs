@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { accessTest, requestHarness } from "./access-test-environment.mjs";
+import {
+  accessTest,
+  requestHarness,
+  seedEligibleWard,
+} from "./access-test-environment.mjs";
 
 const Excel = createRequire(resolve("apps/api/package.json"))("exceljs");
 const fixture = await accessTest(4205);
@@ -10,6 +14,7 @@ try {
   await fixture.app.init();
   const { request, login } = requestHarness(fixture);
   const admin = await login("admin");
+  const wards = [await seedEligibleWard(fixture, "ADVANCED-BULK-WARD")];
   const viewer = await login("executive.demo");
   const manager = await login("staff.demo");
   const analyst = await login("faculty.demo");
@@ -145,13 +150,20 @@ try {
   const review = await request("POST", bulk + "/preview", admin, {
     operation: "create",
     category: "parent",
+    wards,
     workbook,
     profileId: "attr.parent.self",
     scope: "self",
   });
   assert.equal(review.statusCode, 201, review.body);
-  assert.equal(review.json().ready, 1, review.body);
   const batch = bulk + "/batches/" + review.json().id;
+  assert.equal(
+    review.json().ready,
+    1,
+    review.json().ready === 1
+      ? undefined
+      : (await request("GET", batch + "/rows", admin)).body,
+  );
   const observed = await request("GET", batch, manager);
   assert.equal(observed.statusCode, 200, observed.body);
   assert.equal(observed.json().canControl, false);
@@ -360,6 +372,7 @@ try {
   const reviewed = await request("POST", bulk + "/preview", admin, {
     operation: "create",
     category: "parent",
+    wards,
     grid,
   });
   assert.equal(reviewed.statusCode, 201, reviewed.body);
@@ -434,6 +447,7 @@ try {
   const generated = await request("POST", bulk + "/preview", admin, {
     operation: "create",
     category: "parent",
+    wards,
     generateCredentials: true,
     grid: [
       [
@@ -522,6 +536,7 @@ try {
   const inspect = await request("POST", bulk + "/inspect-workbook", admin, {
     operation: "create",
     category: "parent",
+    wards,
     workbook: foreignWorkbook,
   });
   assert.equal(inspect.statusCode, 200, inspect.body);
@@ -535,6 +550,7 @@ try {
   const mapped = await request("POST", bulk + "/preview", admin, {
     operation: "create",
     category: "parent",
+    wards,
     workbook: foreignWorkbook,
     columnMapping: {
       sheetId: inspect.json()[0].id,

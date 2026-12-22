@@ -80,9 +80,18 @@ export async function bulkDownload(
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
-export function encodeWorkbook(file: File) {
-  if (!file.name.toLowerCase().endsWith(".xlsx") || file.size > 700_000)
-    return Promise.reject(new Error("Choose an .xlsx workbook up to 700 KB."));
+export function encodeWorkbook(file: File, allowCsv = false) {
+  if (
+    !(allowCsv ? /\.(xlsx|csv)$/iu : /\.xlsx$/iu).test(file.name) ||
+    file.size > 1_500_000
+  )
+    return Promise.reject(
+      new Error(
+        allowCsv
+          ? "Choose an Excel or CSV file up to 1.5 MB."
+          : "Choose an .xlsx workbook up to 1.5 MB.",
+      ),
+    );
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result).split(",", 2)[1]!);

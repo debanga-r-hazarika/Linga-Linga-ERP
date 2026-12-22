@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { accessTest, requestHarness } from "./access-test-environment.mjs";
+import {
+  accessTest,
+  requestHarness,
+  seedEligibleWard,
+} from "./access-test-environment.mjs";
 import { template } from "../apps/api/dist/iam/bulk-workbook.js";
 const ExcelJS = createRequire(resolve("apps/api/package.json"))("exceljs");
 const fixture = await accessTest(4200);
@@ -37,10 +41,22 @@ try {
   const workbook = Buffer.from(await book.xlsx.writeBuffer()).toString(
     "base64",
   );
+  const missingWard = await call("POST", "/preview", {
+    operation: "create",
+    category: "parent",
+    workbook,
+  });
+  assert.equal(missingWard.statusCode, 201, missingWard.body);
+  assert.equal(missingWard.json().invalid, 2, missingWard.body);
+  const wards = [
+    await seedEligibleWard(fixture, "STUDENT-EXISTING-0001"),
+    await seedEligibleWard(fixture, "STUDENT-EXISTING-0002"),
+  ];
   const preview = await call("POST", "/preview", {
     operation: "create",
     category: "parent",
     workbook,
+    wards,
   });
   assert.equal(preview.statusCode, 201, preview.body);
   assert.equal(preview.json().ready, 2);
@@ -63,6 +79,11 @@ try {
     rows.map((row) => row.institutional_reference),
     ["PRNT/000001", "PRNT/000002"],
   );
+  const relationshipCount = await fixture.query(
+    "select count(*)::int as count from iam_identity_relationship where related_id = any($1::text[]) and kind = 'guardian'",
+    [wards.map(({ id }) => id)],
+  );
+  assert.equal(relationshipCount.rows[0].count, 4);
   const bypass = await request("POST", "/api/iam/users", admin, {
     fullName: "Unsafe Parent",
     category: "parent",

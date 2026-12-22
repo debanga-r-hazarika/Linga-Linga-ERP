@@ -115,6 +115,10 @@ export async function grantDevelopmentSuperuser(
       .for("update");
     if (anchor?.accountId !== candidate.accountId)
       throw new Error("A different development recovery anchor already exists");
+    await tx
+      .update(identity)
+      .set({ hiddenFromDirectory: true })
+      .where(eq(identity.userId, candidate.accountId));
   });
 }
 

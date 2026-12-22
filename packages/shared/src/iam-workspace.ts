@@ -108,6 +108,7 @@ export type IamOverview = {
     name: string;
     code: string;
     unitType: string;
+    customType?: string | null;
     count: number;
   }[];
   topProfiles?: {
@@ -274,6 +275,7 @@ export type AssignmentLandscapeItem = {
   username: string;
   institutionalReference: string;
   category: IdentityCategory;
+  accountStatus?: AccountStatus;
   profileId: string;
   profileName: string;
   profilePolicy: string;
@@ -320,6 +322,7 @@ export type OrganizationTreeNode = {
   code: string;
   shortName: string;
   unitType: string;
+  customType?: string | null;
   parentId: string | null;
   parentName?: string | null;
   description: string;

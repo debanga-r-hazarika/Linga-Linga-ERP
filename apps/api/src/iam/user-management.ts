@@ -18,6 +18,8 @@ import {
   uuidPattern,
 } from "./bulk-input.js";
 import { AccessAssignmentsService } from "./access-assignments.js";
+import { insertParentWards } from "./parent-onboarding.js";
+import type { ResolvedWard } from "./bulk-input.js";
 import { allocateUniversityId } from "./university-id.js";
 import {
   BadRequestException,
@@ -103,6 +105,8 @@ const operations = {
   suspend: "iam.account.suspend",
   reactivate: "iam.account.reactivate",
   deactivate: "iam.account.deactivate",
+  hide: "iam.account.update",
+  unhide: "iam.account.update",
 } as const satisfies Record<UserAction, AccountMutation>;
 const transitions = {
   active: { suspend: "suspended", deactivate: "deactivated" },
@@ -112,13 +116,17 @@ const transitions = {
   AccountStatus,
   Partial<Record<LifecycleAction, AccountStatus>>
 >;
-export type LifecycleAction = Exclude<UserAction, "edit" | "reset">;
+export type LifecycleAction = Exclude<
+  UserAction,
+  "edit" | "reset" | "hide" | "unhide"
+>;
 type Reason = "operator_request" | "institutional_change" | "access_review";
 type DirectoryFilter = BulkFilters & {
   sort?: UserSort;
   direction?: "asc" | "desc";
   page?: number;
   pageSize?: number;
+  showHidden?: "true" | "false" | boolean;
 };
 
 function transition(
@@ -156,7 +164,11 @@ function actions(
       canManageAccount(actor, operations[action], target) &&
       (action === "edit" ||
         action === "reset" ||
-        transition(target.status, action)),
+        (action === "hide" && !target.hiddenFromDirectory) ||
+        (action === "unhide" && Boolean(target.hiddenFromDirectory)) ||
+        (action !== "hide" &&
+          action !== "unhide" &&
+          transition(target.status, action))),
   );
 }
 
@@ -356,8 +368,14 @@ export class UserManagementService {
     );
     const page = filter.page ?? 1;
     const pageSize = filter.pageSize ?? 25;
+    const canShowHidden =
+      actor.iamCategories("iam.account.update").length > 0 || actor.superuser;
+    const showHidden =
+      canShowHidden &&
+      (filter.showHidden === true || filter.showHidden === "true");
     const where = and(
       this.scope(actor, "iam.directory.view"),
+      !showHidden ? eq(identity.hiddenFromDirectory, false) : undefined,
       await directoryFilters(this.db, actor, filter),
     );
     const sort = {
@@ -392,6 +410,7 @@ export class UserManagementService {
         select ${identity.userId} as "accountId", ${identity.displayName} as "fullName",
           ${identity.institutionalReference} as "institutionalReference", ${user.username} as username,
           ${identity.category} as category, ${identity.state} as status,
+          ${identity.hiddenFromDirectory} as "hiddenFromDirectory",
           ${identity.originalYear} as "originalYear",
           ${identity.originalOrganizationId} as "originalOrganizationId",
           ${identity.profile} as profile,
@@ -401,7 +420,7 @@ export class UserManagementService {
         limit ${pageSize} offset ${(page - 1) * pageSize}
       ), decorated as (
         select page_rows."accountId", page_rows."fullName", page_rows."institutionalReference",
-          page_rows.username, page_rows.category, page_rows.status, page_rows.sort_key,
+          page_rows.username, page_rows.category, page_rows.status, page_rows."hiddenFromDirectory", page_rows.sort_key,
           ${protectedAccountColumns(sql`page_rows."accountId"`).protected} as protected,
           ${protectedAccountColumns(sql`page_rows."accountId"`).privileged} as privileged,
           ${
@@ -457,6 +476,7 @@ export class UserManagementService {
           username: clean.username,
           category: clean.category,
           status: clean.status,
+          hiddenFromDirectory: Boolean(row.hiddenFromDirectory),
           defaultAccess: clean.defaultAccess,
           actions: actions(actor, row),
           ...(row.affiliation ? { affiliation: row.affiliation } : {}),
@@ -493,6 +513,7 @@ export class UserManagementService {
       pageSize,
       categories: actor.iamCategories("iam.directory.view"),
       createCategories: actor.iamCategories("iam.account.create"),
+      canShowHidden,
       canFilterOrganization:
         actor.iamCategories("iam.organization.view").length > 0,
       filterableAttributes: (await attributeDefinitions(this.db))
@@ -754,6 +775,7 @@ export class UserManagementService {
       .select({
         ...rowColumns,
         ...targetColumns,
+        hiddenFromDirectory: identity.hiddenFromDirectory,
         revision: identity.revision,
         mustChangePassword: identity.mustChangePassword,
         passwordConfigured: sql<boolean>`exists (
@@ -872,6 +894,7 @@ export class UserManagementService {
         : [];
     return {
       ...rowWithoutAuthority(row),
+      hiddenFromDirectory: row.hiddenFromDirectory,
       relationships,
       canManageRelationships:
         permissions.sensitive &&
@@ -1030,7 +1053,11 @@ export class UserManagementService {
 
   async create(
     request: FastifyRequest,
-    input: CreateUserInput,
+    input: CreateUserInput & {
+      wards?: ResolvedWard[];
+      additionalUnits?: { id: string; revision: string }[];
+      reportingAccount?: { id: string; revision: string };
+    },
     bulk?: BulkMutation,
   ) {
     const actor = await this.authorization.authorizeWrite(
@@ -1105,6 +1132,27 @@ export class UserManagementService {
           : (
               await tx.insert(person).values({}).returning({ id: person.id })
             )[0]!.id;
+        if (bulk && input.category === "parent" && input.linkAccountId) {
+          const linked = await authority.target(input.linkAccountId);
+          const [parent] = await tx
+            .select({ id: identity.id })
+            .from(identity)
+            .where(
+              and(
+                eq(identity.personId, personId),
+                eq(identity.category, "parent"),
+              ),
+            )
+            .limit(1);
+          if (
+            linked.category !== "staff" ||
+            linked.state !== "active" ||
+            parent
+          )
+            throw new ConflictException(
+              "The linked person already has a Parent account or is no longer eligible.",
+            );
+        }
         const id = randomUUID();
         const users = await tx
           .insert(user)
@@ -1147,6 +1195,74 @@ export class UserManagementService {
             field: "institutionalReference",
             message: "That institutional ID is already in use.",
           });
+        if (bulk && input.category === "parent")
+          await insertParentWards(tx, authority, id, input.wards);
+        if (bulk && input.additionalUnits?.length) {
+          authority.assertCategory("iam.affiliation.manage", input.category);
+          const expected = new Map(
+            input.additionalUnits.map(({ id, revision }) => [id, revision]),
+          );
+          const visible = authority.actor.iamCategories(
+            "iam.organization.view",
+          );
+          const units = await tx
+            .select()
+            .from(organizationalUnit)
+            .where(inArray(organizationalUnit.id, [...expected.keys()]))
+            .for("share");
+          if (
+            units.length !== expected.size ||
+            units.some(
+              (unit) =>
+                unit.archivedAt ||
+                unit.revision !== expected.get(unit.id) ||
+                !unit.applicableCategories.includes(input.category) ||
+                !unit.applicableCategories.every((category) =>
+                  visible.includes(category),
+                ),
+            )
+          )
+            throw new ConflictException("A reviewed affiliation has changed.");
+          await tx
+            .insert(identityAffiliation)
+            .values(units.map((unit) => ({ accountId: id, unitId: unit.id })));
+        }
+        if (bulk && input.reportingAccount) {
+          const manager = await authority.target(input.reportingAccount.id);
+          authority.assertCategory(
+            "iam.identity-relationships.manage",
+            input.category,
+          );
+          authority.assertCategory(
+            "iam.identity-sensitive.edit",
+            input.category,
+          );
+          authority.assertCategory(
+            "iam.identity-relationships.manage",
+            manager.category,
+          );
+          authority.assertCategory(
+            "iam.identity-sensitive.view",
+            manager.category,
+          );
+          authority.assertCategory("iam.directory.view", manager.category);
+          if (
+            !["staff", "faculty", "executive"].includes(input.category) ||
+            !["staff", "faculty", "executive"].includes(manager.category) ||
+            manager.state !== "active" ||
+            manager.revision !== input.reportingAccount.revision ||
+            (manager.privileged && !authority.actor.superuser)
+          )
+            throw new ConflictException(
+              "The reviewed reporting account has changed.",
+            );
+          await tx.insert(identityRelationship).values({
+            accountId: id,
+            relatedId: manager.accountId,
+            kind: "reports_to",
+            startsAt: new Date(),
+          });
+        }
         await tx.insert(account).values({
           id: randomUUID(),
           userId: id,
@@ -1211,6 +1327,8 @@ export class UserManagementService {
       affiliationUnitId?: string;
       removeAssignmentId?: string;
       temporaryPassword?: string;
+      lifecycle?: { action: LifecycleAction; reasonCode: Reason };
+      wards?: ResolvedWard[];
       access?: {
         profileId: string;
         scope: import("@great/shared").ResourceScope;
@@ -1220,6 +1338,16 @@ export class UserManagementService {
     },
     bulk?: BulkMutation,
   ) {
+    if (
+      input.lifecycle &&
+      (!bulk ||
+        input.access ||
+        input.removeAssignmentId ||
+        input.temporaryPassword !== undefined)
+    )
+      throw new BadRequestException(
+        "Separate the lifecycle change from access and credential changes.",
+      );
     const fullName = cleanName(input.fullName);
     let credentialHash: string | undefined;
     if (input.temporaryPassword !== undefined) {
@@ -1361,6 +1489,39 @@ export class UserManagementService {
             }),
           });
         }
+        if (input.wards?.length) {
+          if (
+            !bulk ||
+            target.category !== "parent" ||
+            target.state !== "active"
+          )
+            throw new ForbiddenException(
+              "An eligible active Parent account is required.",
+            );
+          await insertParentWards(tx, authority, id, input.wards, true);
+        }
+        if (input.lifecycle) {
+          const operation = operations[input.lifecycle.action];
+          await authority.assertAccountOperation(operation, id);
+          const state = await this.applyLifecycle(
+            tx,
+            id,
+            target.state,
+            input.lifecycle.action,
+          );
+          await tx.insert(iamHistory).values({
+            actorId: authority.actor.accountId,
+            targetAccountId: id,
+            operation,
+            outcome: "succeeded",
+            reasonCode: input.lifecycle.reasonCode,
+            context: JSON.stringify({
+              combined: true,
+              previousState: target.state,
+              currentState: state,
+            }),
+          });
+        }
         await tx
           .update(identity)
           .set({
@@ -1390,6 +1551,9 @@ export class UserManagementService {
               fields: [
                 "fullName",
                 ...(input.profile ? ["identityProfile" as const] : []),
+                ...(input.wards?.length
+                  ? ["identityRelationship" as const]
+                  : []),
                 ...(input.attributes ? ["customAttributes" as const] : []),
                 ...(input.affiliationUnitId
                   ? ["organizationalAffiliation" as const]
@@ -1657,6 +1821,70 @@ export class UserManagementService {
     );
   }
 
+  async setDirectoryVisibility(
+    request: FastifyRequest,
+    id: string,
+    input: { revision: string; hidden: boolean },
+  ) {
+    await this.authorization.mutate(
+      request,
+      "iam.account.update",
+      async (authority, tx) => {
+        const target = await authority.assertAccountOperation(
+          "iam.account.update",
+          id,
+        );
+        checkRevision(target.revision, input.revision);
+        await tx
+          .update(identity)
+          .set({
+            hiddenFromDirectory: input.hidden,
+            revision: randomUUID(),
+          })
+          .where(eq(identity.userId, id));
+        return {
+          result: undefined,
+          history: {
+            targetAccountId: id,
+            changes: {
+              access: {
+                action: input.hidden
+                  ? "Hidden from directory"
+                  : "Shown in directory",
+              },
+            },
+          },
+        };
+      },
+    );
+  }
+
+  private async applyLifecycle(
+    tx: DatabaseTransaction,
+    id: string,
+    current: AccountStatus,
+    action: LifecycleAction,
+  ) {
+    const state = transition(current, action);
+    if (!state)
+      throw new ConflictException(
+        "This account status does not support that action.",
+      );
+    if (!(await changeAccountLifecycleInTransaction(tx, id, state)))
+      throw new ConflictException("The account could not be updated.");
+    if (state === "deactivated")
+      await tx
+        .update(accessAssignment)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(
+            eq(accessAssignment.accountId, id),
+            sql`${accessAssignment.revokedAt} is null`,
+          ),
+        );
+    return state;
+  }
+
   async lifecycle(
     request: FastifyRequest,
     id: string,
@@ -1670,23 +1898,12 @@ export class UserManagementService {
       async (authority, tx) => {
         const target = await authority.assertAccountOperation(operation, id);
         checkRevision(target.revision, input.revision);
-        const state = transition(target.state, input.action);
-        if (!state)
-          throw new ConflictException(
-            "This account status does not support that action.",
-          );
-        if (!(await changeAccountLifecycleInTransaction(tx, id, state)))
-          throw new ConflictException("The account could not be updated.");
-        if (state === "deactivated")
-          await tx
-            .update(accessAssignment)
-            .set({ revokedAt: new Date() })
-            .where(
-              and(
-                eq(accessAssignment.accountId, id),
-                sql`${accessAssignment.revokedAt} is null`,
-              ),
-            );
+        const state = await this.applyLifecycle(
+          tx,
+          id,
+          target.state,
+          input.action,
+        );
         return {
           result: undefined,
           history: {

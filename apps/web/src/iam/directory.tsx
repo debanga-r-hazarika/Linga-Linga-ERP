@@ -26,6 +26,7 @@ import type {
 } from "@great/shared";
 import {
   Avatar,
+  Badge,
   Button,
   Dialog,
   Feedback,
@@ -199,6 +200,7 @@ export default function UserDirectoryPage() {
   const [exportError, setExportError] = useState("");
   const sort = params.get("sort") ?? "name";
   const direction = params.get("direction") ?? "asc";
+  const showHidden = params.get("showHidden") === "true";
   const [success, setSuccess] = useState(
     (location.state as { notice?: string } | null)?.notice ?? "",
   );
@@ -610,6 +612,20 @@ export default function UserDirectoryPage() {
             />
           </label>
           <div className="iam-toolbar-end">
+            {data?.canShowHidden && (
+              <label className="bulk-checkbox">
+                <input
+                  type="checkbox"
+                  checked={showHidden}
+                  onChange={(event) =>
+                    change({
+                      showHidden: event.target.checked ? "true" : "",
+                    })
+                  }
+                />
+                Show hidden users
+              </label>
+            )}
             <label className="iam-select iam-mobile-sort">
               <span className="sr-only">Sort users</span>
               <select
@@ -1069,7 +1085,12 @@ export default function UserDirectoryPage() {
                         )}
                         {shown("Status") && (
                           <td>
-                            <StatusBadge status={row.status} />
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <StatusBadge status={row.status} />
+                              {row.hiddenFromDirectory && (
+                                <Badge variant="warning">Hidden</Badge>
+                              )}
+                            </div>
                           </td>
                         )}
                         {shown("Default access") && (
@@ -1127,6 +1148,9 @@ export default function UserDirectoryPage() {
                           <span>{institutionalDetail(row)}</span>
                         )}
                       {shown("Status") && <StatusBadge status={row.status} />}
+                      {row.hiddenFromDirectory && (
+                        <Badge variant="warning">Hidden</Badge>
+                      )}
                     </div>
                   </li>
                 ))}

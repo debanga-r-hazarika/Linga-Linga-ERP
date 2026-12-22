@@ -11,7 +11,13 @@ export type AccountStatus = "active" | "suspended" | "deactivated";
 export type UserSort =
   "name" | "reference" | "username" | "category" | "status";
 export type UserAction =
-  "edit" | "reset" | "suspend" | "reactivate" | "deactivate";
+  | "edit"
+  | "reset"
+  | "suspend"
+  | "reactivate"
+  | "deactivate"
+  | "hide"
+  | "unhide";
 
 export type DirectoryUser = {
   accountId: string;
@@ -20,6 +26,7 @@ export type DirectoryUser = {
   username: string;
   category: IdentityCategory;
   status: AccountStatus;
+  hiddenFromDirectory?: boolean;
   defaultAccess: string;
   actions: UserAction[];
   affiliation?: string;
@@ -66,6 +73,7 @@ export type UserDirectory = {
   createCategories: IdentityCategory[];
   identityProfileCategories: IdentityCategory[];
   sensitiveIdentityEditCategories: IdentityCategory[];
+  canShowHidden?: boolean;
   canFilterOrganization: boolean;
   filterableAttributes: Pick<
     AttributeDefinition,

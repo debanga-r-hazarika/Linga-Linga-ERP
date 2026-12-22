@@ -14,6 +14,7 @@ import { institution } from "./institution";
 import { preloadRoute, routeLoaders } from "./route-loaders";
 
 const Login = lazy(routeLoaders.login);
+const FirstTimeSetup = lazy(routeLoaders.setup);
 const InitialPassword = lazy(routeLoaders.initialPassword);
 const Shell = lazy(routeLoaders.shell);
 const Workspace = lazy(routeLoaders.workspace);
@@ -133,6 +134,7 @@ export function App() {
   useEffect(() => {
     const titles: Record<string, string> = {
       "/login": "Sign in",
+      "/setup": "First-time setup",
       "/change-initial-password": "Change temporary password",
       "/workspace": "My Workspace",
       "/profile": "My Profile",
@@ -172,6 +174,14 @@ export function App() {
   return (
     <Routes>
       <Route path="/" element={<Navigate to="/workspace" replace />} />
+      <Route
+        path="/setup"
+        element={
+          <Suspense fallback={<Loading label="Loading setup…" />}>
+            <FirstTimeSetup />
+          </Suspense>
+        }
+      />
       <Route
         path="/login"
         element={

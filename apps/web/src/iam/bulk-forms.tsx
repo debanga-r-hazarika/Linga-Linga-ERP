@@ -1,8 +1,5 @@
 import {
-  AlertTriangle,
   KeyRound,
-  ShieldAlert,
-  ShieldCheck,
   ShieldMinus,
   ShieldPlus,
   UserCheck,
@@ -12,15 +9,10 @@ import {
   UserX,
   type LucideIcon,
 } from "lucide-react";
-import {
-  identityProfileFields,
-  type BulkOperation,
-  type IdentityCategory,
-} from "@great/shared";
+import { type BulkOperation, type IdentityCategory } from "@great/shared";
 import { Feedback } from "../components/ui";
 import { categoryLabels } from "./api";
-import { bulkLabels, consequences } from "./bulk-api";
-import { OnboardingAccess, type OnboardingProfile } from "./onboarding-access";
+import { consequences } from "./bulk-api";
 import type { Directory } from "./access/api";
 
 export type RiskLevel = "standard" | "elevated" | "high" | "destructive";
@@ -31,6 +23,7 @@ export const operationMeta: Record<
     icon: LucideIcon;
     risk: RiskLevel;
     riskLabel: string;
+    summary: string;
     guardrail: string;
   }
 > = {
@@ -38,87 +31,83 @@ export const operationMeta: Record<
     icon: UserPlus,
     risk: "standard",
     riskLabel: "Standard",
+    summary: "Onboard new accounts from Excel or the data grid.",
     guardrail:
-      "Accounts receive Default Access for their category and permanent University IDs. Users must change temporary passwords at first sign-in.",
+      "Creates accounts with Default Access and permanent University IDs.",
   },
   update: {
     icon: UserCog,
     risk: "standard",
     riskLabel: "Standard",
+    summary: "Edit names, identity fields, affiliations, and access.",
     guardrail:
-      "Updates full names, non-sensitive identity fields, affiliations, and optional per-row overrides. Every change is previewed before execution.",
+      "Every identity, affiliation, and access change is previewed before execution.",
   },
   grant: {
     icon: ShieldPlus,
     risk: "elevated",
     riskLabel: "Elevated Access",
+    summary: "Grant an access profile, scope, and validity window.",
     guardrail:
-      "Grants permissions across the selected profile, scope, and validity window. Verify target categories carefully to prevent unintended privilege escalation.",
+      "Verify target categories carefully to avoid unintended access scope.",
   },
   revoke: {
     icon: ShieldMinus,
     risk: "elevated",
     riskLabel: "Elevated Access",
+    summary: "Remove direct access profiles and dependent delegations.",
     guardrail:
-      "Revokes matching direct assignments and automatically ends dependent temporary delegations for those assignments.",
+      "Revokes matching direct assignments and ends dependent temporary delegations.",
   },
   reset: {
     icon: KeyRound,
     risk: "high",
     riskLabel: "High Security",
+    summary: "Issue temporary passwords and end active sessions.",
     guardrail:
-      "Immediately terminates all active user sessions and enforces a password change on next sign-in. Generated credentials are available once for 15 minutes.",
+      "Ends active sessions immediately and enforces a password change at sign-in.",
   },
   suspend: {
     icon: UserMinus,
     risk: "high",
     riskLabel: "High Security",
+    summary: "Temporarily block sign-in while keeping assignments.",
     guardrail:
-      "Immediately blocks sign-in and terminates active sessions while retaining all existing access assignments.",
+      "Blocks sign-in and ends active sessions while retaining access assignments.",
   },
   reactivate: {
     icon: UserCheck,
     risk: "standard",
     riskLabel: "Standard",
+    summary: "Restore sign-in for suspended or deactivated accounts.",
     guardrail:
-      "Restores sign-in for eligible suspended or deactivated accounts. Previously revoked assignments remain revoked.",
+      "Restores sign-in only; previously revoked assignments remain revoked.",
   },
   deactivate: {
     icon: UserX,
     risk: "destructive",
     riskLabel: "Destructive",
+    summary: "Block sign-in and permanently revoke all access.",
     guardrail:
-      "Blocks sign-in, terminates all sessions, and permanently revokes all current and scheduled access assignments.",
+      "Blocks sign-in, ends all sessions, and revokes current and scheduled access.",
   },
 };
 
-export function OperationGuardrailBanner({
+export function OperationNoticeBanner({
   operation,
 }: {
   operation: BulkOperation;
 }) {
   const meta = operationMeta[operation];
-  const Icon =
-    meta.risk === "destructive"
-      ? ShieldAlert
-      : meta.risk === "high" || meta.risk === "elevated"
-        ? AlertTriangle
-        : ShieldCheck;
+  if (meta.risk === "standard") return null;
   return (
-    <div className={`bulk-guardrail bulk-guardrail-${meta.risk}`}>
-      <Icon size={16} aria-hidden="true" />
-      <div>
-        <div className="bulk-guardrail-head">
-          <strong>{bulkLabels[operation]}</strong>
-          <span className={`bulk-risk-pill bulk-risk-${meta.risk}`}>
-            {meta.riskLabel}
-          </span>
-        </div>
-        <p>{meta.guardrail}</p>
-      </div>
-    </div>
+    <Feedback tone={meta.risk === "destructive" ? "error" : "warning"}>
+      {meta.guardrail}
+    </Feedback>
   );
 }
+
+const allCategoryKeys = Object.keys(categoryLabels) as IdentityCategory[];
 
 function ScopeAndValidityFields({
   scope,
@@ -141,12 +130,14 @@ function ScopeAndValidityFields({
   expiresAt: string;
   setExpiresAt: (v: string) => void;
 }) {
+  const allSelected =
+    allCategoryKeys.length > 0 &&
+    allCategoryKeys.every((cat) => scopeCategories.includes(cat));
   return (
     <>
       <div className="iam-details-grid">
         <label className="field">
-          <span>Access scope</span>
-          <small className="snow-hint">Boundary of granted access</small>
+          Access scope
           <select
             value={scope}
             onChange={(event) => setScope(event.target.value)}
@@ -156,8 +147,7 @@ function ScopeAndValidityFields({
           </select>
         </label>
         <label className="field">
-          <span>Starts at</span>
-          <small className="snow-hint">Optional activation timestamp</small>
+          Starts at (optional)
           <input
             type="datetime-local"
             value={startsAt}
@@ -165,8 +155,7 @@ function ScopeAndValidityFields({
           />
         </label>
         <label className="field">
-          <span>Ends at</span>
-          <small className="snow-hint">Optional expiry timestamp</small>
+          Ends at (optional)
           <input
             type="datetime-local"
             value={expiresAt}
@@ -176,11 +165,21 @@ function ScopeAndValidityFields({
       </div>
       {scope === "institution" && (
         <fieldset>
-          <legend>Target categories for institutional permissions</legend>
-          <small className="snow-hint">Limit scope to categories</small>
-          <div className="iam-inline-chips">
+          <div className="bulk-fieldset-head">
+            <span>Target categories for institutional access</span>
+            <button
+              type="button"
+              className="bulk-text-btn"
+              onClick={() =>
+                setScopeCategories(() => (allSelected ? [] : allCategoryKeys))
+              }
+            >
+              {allSelected ? "Clear all" : "Select all"}
+            </button>
+          </div>
+          <div className="bulk-chip-group">
             {Object.entries(categoryLabels).map(([value, label]) => (
-              <label key={value} className="access-choice">
+              <label key={value} className="bulk-chip-toggle">
                 <input
                   type="checkbox"
                   checked={scopeCategories.includes(value as IdentityCategory)}
@@ -204,50 +203,46 @@ function ScopeAndValidityFields({
 
 export function CreateUsersFormSection({
   category,
+  allowedCategories,
   onCategoryChange,
   rule,
   commonUnit,
   setCommonUnit,
+  units,
   commonYear,
   setCommonYear,
-  commonProfile,
-  setCommonProfile,
-  presetId,
-  onboardingProfile,
-  onboardingScope,
-  onboardingProfiles,
-  onOnboardingChange,
   generate,
   setGenerate,
+  sharedPassword,
+  setSharedPassword,
 }: {
   category: IdentityCategory | "";
+  allowedCategories?: IdentityCategory[];
   onCategoryChange: (next: IdentityCategory) => void;
   rule?: { includeYear: boolean; organizationType: string | null };
   commonUnit: string;
   setCommonUnit: (v: string) => void;
+  units: { id: string; name: string; code: string }[];
   commonYear: string;
   setCommonYear: (v: string) => void;
-  commonProfile: Record<string, string>;
-  setCommonProfile: (v: Record<string, string>) => void;
-  presetId: string;
-  onboardingProfile: string;
-  onboardingScope: string;
-  onboardingProfiles: OnboardingProfile[];
-  onOnboardingChange: (id: string, scope: string) => void;
   generate: boolean;
   setGenerate: (v: boolean) => void;
+  sharedPassword: string;
+  setSharedPassword: (v: string) => void;
 }) {
   return (
-    <div className="snow-section-stack">
-      <section className="snow-card">
-        <header className="snow-card-head">
-          <strong>1. Identity Category &amp; Common Defaults</strong>
-          <span>Shared onboarding values</span>
+    <div className="bulk-section-stack">
+      <section className="bulk-card" id="bulk-operation-settings" tabIndex={-1}>
+        <header className="bulk-card-head">
+          <div className="bulk-card-head-left">
+            <span className="bulk-step-badge">1</span>
+            <h2>Category &amp; Defaults</h2>
+          </div>
+          <span className="bulk-card-tag">Default access auto-granted</span>
         </header>
         <div className="iam-details-grid">
           <label className="field">
-            <span>Identity category *</span>
-            <small className="snow-hint">Target account type</small>
+            Identity category *
             <select
               aria-label="Identity category"
               required
@@ -257,31 +252,42 @@ export function CreateUsersFormSection({
               }
             >
               <option value="">Choose a category…</option>
-              {Object.entries(categoryLabels).map(([value, label]) => (
-                <option value={value} key={value}>
-                  {label}
-                </option>
-              ))}
+              {Object.entries(categoryLabels)
+                .filter(
+                  ([value]) =>
+                    !allowedCategories ||
+                    allowedCategories.includes(value as IdentityCategory),
+                )
+                .map(([value, label]) => (
+                  <option value={value} key={value}>
+                    {label}
+                  </option>
+                ))}
             </select>
           </label>
           {category && rule?.organizationType && (
             <label className="field">
-              <span>Common affiliation code</span>
-              <small className="snow-hint">Fallback org unit code</small>
-              <input
-                placeholder="e.g. BCA, CSE, IT"
+              Common affiliation code
+              <select
                 value={commonUnit}
-                maxLength={32}
-                onChange={(event) =>
-                  setCommonUnit(event.target.value.toUpperCase())
-                }
-              />
+                onChange={(event) => setCommonUnit(event.target.value)}
+              >
+                <option value="">Use spreadsheet / grid column</option>
+                {commonUnit &&
+                  !units.some((unit) => unit.code === commonUnit) && (
+                    <option value={commonUnit}>{commonUnit}</option>
+                  )}
+                {units.map((unit) => (
+                  <option key={unit.id} value={unit.code}>
+                    {unit.name} · {unit.code}
+                  </option>
+                ))}
+              </select>
             </label>
           )}
           {category && rule?.includeYear && (
             <label className="field">
-              <span>Common enrollment / joining year</span>
-              <small className="snow-hint">Fallback cohort year</small>
+              Common enrollment / joining year
               <input
                 placeholder="e.g. 2026"
                 value={commonYear}
@@ -293,58 +299,15 @@ export function CreateUsersFormSection({
             </label>
           )}
         </div>
-        {category && (
-          <details className="iam-edit-section">
-            <summary>Additional common institutional fields (optional)</summary>
-            <div className="iam-edit-section-body">
-              <div className="iam-details-grid">
-                {Object.entries(identityProfileFields(category).institutional)
-                  .filter(([, [, , restricted]]) => !restricted)
-                  .map(([key, [label, type]]) => (
-                    <label className="field" key={key}>
-                      <span>{label}</span>
-                      <small className="snow-hint">
-                        Fallback profile value
-                      </small>
-                      <input
-                        type={type === "date" ? "date" : "text"}
-                        maxLength={512}
-                        value={commonProfile[key] ?? ""}
-                        onChange={(event) =>
-                          setCommonProfile({
-                            ...commonProfile,
-                            [key]: event.target.value,
-                          })
-                        }
-                      />
-                    </label>
-                  ))}
-              </div>
-            </div>
-          </details>
-        )}
       </section>
 
-      {category && (
-        <section className="snow-card">
-          <header className="snow-card-head">
-            <strong>2. Initial Access Assignment</strong>
-            <span>Optional onboarding role</span>
-          </header>
-          <OnboardingAccess
-            key={category + presetId}
-            initialProfile={onboardingProfile}
-            initialScope={onboardingScope}
-            profiles={onboardingProfiles}
-            change={onOnboardingChange}
-          />
-        </section>
-      )}
-
-      <section className="snow-card">
-        <header className="snow-card-head">
-          <strong>3. Temporary Password Policy</strong>
-          <span>First sign-in security</span>
+      <section className="bulk-card">
+        <header className="bulk-card-head">
+          <div className="bulk-card-head-left">
+            <span className="bulk-step-badge">2</span>
+            <h2>Temporary Passwords</h2>
+          </div>
+          <span className="bulk-card-tag">First sign-in security</span>
         </header>
         <label className="bulk-checkbox">
           <input
@@ -352,12 +315,9 @@ export function CreateUsersFormSection({
             checked={generate}
             onChange={(event) => setGenerate(event.target.checked)}
           />
-          <div>
-            <span>
-              Generate unique temporary passwords for blank password cells
-            </span>
-            <small className="snow-hint">Auto-create secure passwords</small>
-          </div>
+          <span>
+            Generate unique temporary passwords for blank password cells
+          </span>
         </label>
         {generate && (
           <Feedback tone="info">
@@ -365,6 +325,28 @@ export function CreateUsersFormSection({
             15 minutes.
           </Feedback>
         )}
+        <details className="bulk-collapsible">
+          <summary>Shared temporary password fallback (optional)</summary>
+          <div className="bulk-form">
+            <label className="field">
+              Temporary password fallback
+              <input
+                type="password"
+                autoComplete="new-password"
+                placeholder="Used only if password cell is blank and auto-generate is off"
+                value={sharedPassword}
+                maxLength={256}
+                onChange={(event) => setSharedPassword(event.target.value)}
+              />
+            </label>
+            {sharedPassword && (
+              <Feedback tone="info">
+                Blank password cells will use this shared temporary password.
+                Users must change it at first sign-in.
+              </Feedback>
+            )}
+          </div>
+        </details>
       </section>
     </div>
   );
@@ -372,6 +354,7 @@ export function CreateUsersFormSection({
 
 export function UpdateUsersFormSection({
   category,
+  allowedCategories,
   onCategoryChange,
   affiliation,
   setAffiliation,
@@ -398,6 +381,7 @@ export function UpdateUsersFormSection({
   setTemplateOverrides,
 }: {
   category: IdentityCategory | "";
+  allowedCategories?: IdentityCategory[];
   onCategoryChange: (next: IdentityCategory | "") => void;
   affiliation?: { id: string; name: string };
   setAffiliation: (v: { id: string; name: string } | undefined) => void;
@@ -427,16 +411,18 @@ export function UpdateUsersFormSection({
 }) {
   const nonBaseline = profiles.filter((p) => p.kind !== "baseline");
   return (
-    <div className="snow-section-stack">
-      <section className="snow-card">
-        <header className="snow-card-head">
-          <strong>1. Category &amp; Organizational Affiliation</strong>
-          <span>Shared profile updates</span>
+    <div className="bulk-section-stack">
+      <section className="bulk-card" id="bulk-operation-settings" tabIndex={-1}>
+        <header className="bulk-card-head">
+          <div className="bulk-card-head-left">
+            <span className="bulk-step-badge">1</span>
+            <h2>Category &amp; Affiliation</h2>
+          </div>
+          <span className="bulk-card-tag">Shared profile updates</span>
         </header>
         <div className="iam-details-grid">
           <label className="field">
-            <span>Category filter</span>
-            <small className="snow-hint">Limit eligible accounts</small>
+            Category filter
             <select
               aria-label="Identity category"
               value={category}
@@ -445,16 +431,21 @@ export function UpdateUsersFormSection({
               }
             >
               <option value="">All eligible categories</option>
-              {Object.entries(categoryLabels).map(([value, label]) => (
-                <option value={value} key={value}>
-                  {label}
-                </option>
-              ))}
+              {Object.entries(categoryLabels)
+                .filter(
+                  ([value]) =>
+                    !allowedCategories ||
+                    allowedCategories.includes(value as IdentityCategory),
+                )
+                .map(([value, label]) => (
+                  <option value={value} key={value}>
+                    {label}
+                  </option>
+                ))}
             </select>
           </label>
           <label className="field">
-            <span>Add organizational affiliation</span>
-            <small className="snow-hint">Attach shared org unit</small>
+            Add organizational affiliation
             <select
               value={affiliation?.id ?? ""}
               onChange={(event) => {
@@ -480,8 +471,7 @@ export function UpdateUsersFormSection({
           </label>
           {units.length > 15 && (
             <label className="field">
-              <span>Filter organizational units</span>
-              <small className="snow-hint">Narrow unit list</small>
+              Filter units
               <input
                 type="search"
                 placeholder="Search unit name or code"
@@ -493,15 +483,17 @@ export function UpdateUsersFormSection({
         </div>
       </section>
 
-      <section className="snow-card">
-        <header className="snow-card-head">
-          <strong>2. Shared Access Changes (Optional)</strong>
-          <span>Bulk grant or revoke</span>
+      <section className="bulk-card">
+        <header className="bulk-card-head">
+          <div className="bulk-card-head-left">
+            <span className="bulk-step-badge">2</span>
+            <h2>Access Changes (Optional)</h2>
+          </div>
+          <span className="bulk-card-tag">Bulk grant or revoke</span>
         </header>
         <div className="iam-details-grid">
           <label className="field">
-            <span>Add access profile</span>
-            <small className="snow-hint">Shared profile to grant</small>
+            Add access profile
             <select
               value={profileId}
               onChange={(event) => setProfileId(event.target.value)}
@@ -517,8 +509,7 @@ export function UpdateUsersFormSection({
             </select>
           </label>
           <label className="field">
-            <span>Remove direct access profile</span>
-            <small className="snow-hint">Shared profile to revoke</small>
+            Remove direct access profile
             <select
               value={removeProfileId}
               onChange={(event) => setRemoveProfileId(event.target.value)}
@@ -547,10 +538,13 @@ export function UpdateUsersFormSection({
       </section>
 
       {needsFile && (
-        <section className="snow-card">
-          <header className="snow-card-head">
-            <strong>3. Template Override Options</strong>
-            <span>Per-row Excel columns</span>
+        <section className="bulk-card">
+          <header className="bulk-card-head">
+            <div className="bulk-card-head-left">
+              <span className="bulk-step-badge">3</span>
+              <h2>Template Override Columns</h2>
+            </div>
+            <span className="bulk-card-tag">Per-row Excel options</span>
           </header>
           <div className="bulk-actions">
             <label className="bulk-checkbox">
@@ -559,10 +553,7 @@ export function UpdateUsersFormSection({
                 checked={templateReset}
                 onChange={(event) => setTemplateReset(event.target.checked)}
               />
-              <div>
-                <span>Include per-row password reset column in template</span>
-                <small className="snow-hint">Optional reset per row</small>
-              </div>
+              <span>Include per-row password reset column</span>
             </label>
             <label className="bulk-checkbox">
               <input
@@ -570,12 +561,7 @@ export function UpdateUsersFormSection({
                 checked={templateOverrides}
                 onChange={(event) => setTemplateOverrides(event.target.checked)}
               />
-              <div>
-                <span>
-                  Include per-row affiliation and access override columns
-                </span>
-                <small className="snow-hint">Per-row scope overrides</small>
-              </div>
+              <span>Include per-row affiliation &amp; access overrides</span>
             </label>
           </div>
         </section>
@@ -617,14 +603,16 @@ export function AssignAccessFormSection({
     (p) => p.kind !== "baseline" && !p.disabled,
   );
   return (
-    <section className="snow-card">
-      <header className="snow-card-head">
-        <strong>1. Profile, Scope &amp; Validity</strong>
-        <span>Role assignment settings</span>
+    <section className="bulk-card" id="bulk-operation-settings" tabIndex={-1}>
+      <header className="bulk-card-head">
+        <div className="bulk-card-head-left">
+          <span className="bulk-step-badge">1</span>
+          <h2>Profile, Scope &amp; Validity</h2>
+        </div>
+        <span className="bulk-card-tag">Role assignment settings</span>
       </header>
       <label className="field">
-        <span>Access profile {!needsFile ? "*" : ""}</span>
-        <small className="snow-hint">Role permissions to grant</small>
+        Access profile {!needsFile ? "*" : ""}
         <select
           value={profileId}
           onChange={(event) => setProfileId(event.target.value)}
@@ -665,14 +653,16 @@ export function RemoveAccessFormSection({
 }) {
   const nonBaseline = profiles.filter((p) => p.kind !== "baseline");
   return (
-    <section className="snow-card">
-      <header className="snow-card-head">
-        <strong>1. Profile to Revoke</strong>
-        <span>Direct assignment removal</span>
+    <section className="bulk-card" id="bulk-operation-settings" tabIndex={-1}>
+      <header className="bulk-card-head">
+        <div className="bulk-card-head-left">
+          <span className="bulk-step-badge">1</span>
+          <h2>Profile to Revoke</h2>
+        </div>
+        <span className="bulk-card-tag">Direct assignment removal</span>
       </header>
       <label className="field">
-        <span>Access profile {!needsFile ? "*" : ""}</span>
-        <small className="snow-hint">Role to remove from users</small>
+        Access profile {!needsFile ? "*" : ""}
         <select
           value={profileId}
           onChange={(event) => setProfileId(event.target.value)}
@@ -686,12 +676,6 @@ export function RemoveAccessFormSection({
           ))}
         </select>
       </label>
-      {!needsFile && (
-        <p className="iam-muted">
-          Only a single matching direct assignment per selected user can be
-          removed via directory selection.
-        </p>
-      )}
     </section>
   );
 }
@@ -699,15 +683,22 @@ export function RemoveAccessFormSection({
 export function ResetPasswordsFormSection({
   generate,
   setGenerate,
+  sharedPassword,
+  setSharedPassword,
 }: {
   generate: boolean;
   setGenerate: (v: boolean) => void;
+  sharedPassword: string;
+  setSharedPassword: (v: string) => void;
 }) {
   return (
-    <section className="snow-card">
-      <header className="snow-card-head">
-        <strong>1. Temporary Password Policy</strong>
-        <span>Credential reset settings</span>
+    <section className="bulk-card" id="bulk-operation-settings" tabIndex={-1}>
+      <header className="bulk-card-head">
+        <div className="bulk-card-head-left">
+          <span className="bulk-step-badge">1</span>
+          <h2>Temporary Password Policy</h2>
+        </div>
+        <span className="bulk-card-tag">Credential reset settings</span>
       </header>
       <label className="bulk-checkbox">
         <input
@@ -715,35 +706,72 @@ export function ResetPasswordsFormSection({
           checked={generate}
           onChange={(event) => setGenerate(event.target.checked)}
         />
-        <div>
-          <span>
-            Generate unique temporary passwords for blank password cells
-          </span>
-          <small className="snow-hint">Auto-create one-time passwords</small>
-        </div>
+        <span>
+          Generate unique temporary passwords for blank password cells
+        </span>
       </label>
       {generate && (
         <Feedback tone="info">
-          Collect successful generated credentials once from the finished batch
-          within 15 minutes.
+          Collect generated credentials once from the finished batch within 15
+          minutes.
         </Feedback>
       )}
+      <details className="bulk-collapsible">
+        <summary>Shared temporary password fallback (optional)</summary>
+        <div className="bulk-form">
+          <label className="field">
+            Temporary password fallback
+            <input
+              type="password"
+              autoComplete="new-password"
+              placeholder="Used only if password cell is blank and auto-generate is off"
+              value={sharedPassword}
+              maxLength={256}
+              onChange={(event) => setSharedPassword(event.target.value)}
+            />
+          </label>
+          {sharedPassword && (
+            <Feedback tone="info">
+              Blank password cells will use this shared temporary password.
+              Users must change it at first sign-in.
+            </Feedback>
+          )}
+        </div>
+      </details>
     </section>
   );
 }
 
 export function LifecycleActionFormSection({
   operation,
+  reasonCode,
+  setReasonCode,
 }: {
   operation: "suspend" | "reactivate" | "deactivate";
+  reasonCode: string;
+  setReasonCode: (v: string) => void;
 }) {
   return (
-    <section className="snow-card">
-      <header className="snow-card-head">
-        <strong>1. Lifecycle Transition Scope</strong>
-        <span>Account state policy</span>
+    <section className="bulk-card" id="bulk-operation-settings" tabIndex={-1}>
+      <header className="bulk-card-head">
+        <div className="bulk-card-head-left">
+          <span className="bulk-step-badge">1</span>
+          <h2>Lifecycle Policy</h2>
+        </div>
+        <span className="bulk-card-tag">Account state transition</span>
       </header>
       <p className="iam-muted">{consequences[operation]}</p>
+      <label className="field">
+        Lifecycle reason
+        <select
+          value={reasonCode}
+          onChange={(event) => setReasonCode(event.target.value)}
+        >
+          <option value="operator_request">Operator request</option>
+          <option value="institutional_change">Institutional change</option>
+          <option value="access_review">Access review</option>
+        </select>
+      </label>
     </section>
   );
 }

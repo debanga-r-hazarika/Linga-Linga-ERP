@@ -53,7 +53,6 @@ export async function allocateUniversityId(
     if (
       !unit ||
       unit.archivedAt ||
-      unit.unitType !== rule.organizationType ||
       !unit.applicableCategories.includes(input.category) ||
       (input.visibleOrganizationCategories !== undefined &&
         !unit.applicableCategories.every((category) =>

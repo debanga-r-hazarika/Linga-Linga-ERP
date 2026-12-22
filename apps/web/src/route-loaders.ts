@@ -1,5 +1,6 @@
 export const routeLoaders = {
   login: () => import("./routes/login"),
+  setup: () => import("./routes/setup"),
   initialPassword: () => import("./routes/initial-password"),
   shell: () => import("./routes/shell"),
   workspace: () => import("./routes/workspace"),
@@ -29,6 +30,10 @@ function trigger(key: keyof typeof routeLoaders) {
 export function preloadRoute(pathname: string) {
   if (pathname === "/login") {
     trigger("login");
+    return;
+  }
+  if (pathname === "/setup") {
+    trigger("setup");
     return;
   }
   if (pathname === "/change-initial-password") {

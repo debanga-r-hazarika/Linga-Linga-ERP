@@ -17,3 +17,8 @@ playwright-report/
 test-results/
 .DS_Store
 Thumbs.db
+*.7z
+*.partial.*
+*.sha256
+Backup and Restore/logs/*.log
+Backup and Restore/staging/

@@ -55,3 +55,7 @@ Use unique temporary passwords in bulk workbooks. Reusing one is allowed with a 
 Run `node scripts/stage-02.5-http.mjs`, `node scripts/stage-02.7-http.mjs`, and `node scripts/stage-02.7-browser.mjs` after `pnpm build` to verify the workspaces and Access Intelligence flows with isolated local fixtures. Browser screenshots and WCAG 2.2 AA verification reports are saved to `.tools/stage-02.7/` (alongside earlier `.tools/stage-01.3/`–`.tools/stage-02.6/` artifacts).
 
 The Stage 02.6 local synthetic-ID migration maps the six known development accounts to generated IDs. It uses DEV-IT, DEV-CSE, DEV-VC and DEV-BCA as development-only organizational references, with 2026 as the synthetic student enrollment year. Historical IDs remain in `iam_university_id_history`. The migration is restricted to known synthetic accounts in dedicated local development databases.
+
+### Bulk Operations Studio
+
+Stage 02.8 extends bulk onboarding, existing account operations and batch review. Operators can prepare mapped Excel or CSV records, save work in owner-scoped drafts and review ward relationships for Parent bulk onboarding. Drafts require the current operator authorization and expire after 30 days. Supply any required credentials or original import files again after resuming. See the [Stage 02.8 specification](docs/phases/phase-02/02.8-SPECIFICATION.md) and [current verification ledger](docs/phases/phase-02/02.8-COMPLETION.md).

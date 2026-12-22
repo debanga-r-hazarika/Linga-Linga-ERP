@@ -72,30 +72,18 @@ import { PrivateAccountResponse } from "./user-management.controller.js";
 
 const types = [
   "institution",
-  "school",
-  "academic_department",
-  "programme",
   "administrative_department",
-  "administrative_unit",
+  "school",
+  "programme",
   "executive_office",
   "other",
 ] as const;
 const allowedParents: Record<(typeof types)[number], readonly string[]> = {
   institution: [],
+  administrative_department: ["institution", "administrative_department"],
   school: ["institution"],
-  academic_department: ["institution", "school"],
-  programme: ["institution", "school", "academic_department"],
-  administrative_department: [
-    "institution",
-    "administrative_department",
-    "administrative_unit",
-  ],
-  administrative_unit: [
-    "institution",
-    "administrative_department",
-    "administrative_unit",
-  ],
-  executive_office: ["institution", "administrative_unit"],
+  programme: ["institution", "school"],
+  executive_office: ["institution"],
   other: [...types],
 };
 class UnitInput {
@@ -106,6 +94,11 @@ class UnitInput {
   code!: string;
   @ApiProperty() @IsString() @MinLength(1) @MaxLength(32) shortName!: string;
   @ApiProperty({ enum: types }) @IsIn(types) unitType!: (typeof types)[number];
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  customType?: string;
   @ApiPropertyOptional() @IsOptional() @IsUUID() parentId?: string;
   @ApiProperty() @IsString() @MaxLength(500) description!: string;
   @ApiProperty({ enum: categories, isArray: true })
@@ -553,8 +546,7 @@ export class OrganizationService {
             rows: [incompatible],
           } = await tx.execute<{ exists: boolean }>(sql`
             select exists(select 1 from ${organizationalUnit}
-              where ${organizationalUnit.unitType} = ${input.organizationType}
-              and ${category}::identity_category = any(${organizationalUnit.applicableCategories})
+              where ${category}::identity_category = any(${organizationalUnit.applicableCategories})
               and ${organizationalUnit.archivedAt} is null and strpos(${organizationalUnit.code}, ${input.separator}) > 0) as exists
           `);
           if (incompatible?.exists)
@@ -625,12 +617,14 @@ export class OrganizationService {
         code: string;
         shortName: string;
         unitType: string;
+        customType: string | null;
         parent: string | null;
         categories: string;
         status: string;
         description: string;
       }>(sql`
         select u.name,u.code, u.short_name as "shortName", u.unit_type as "unitType",
+          u.custom_type as "customType",
           parent.code as parent, array_to_string(u.applicable_categories, ', ') as categories,
           case when u.archived_at is null then 'Active' else 'Archived' end as status, u.description
         from ${organizationalUnit} u left join ${organizationalUnit} parent
@@ -661,7 +655,9 @@ export class OrganizationService {
             row.name,
             row.code,
             row.shortName,
-            row.unitType,
+            row.unitType === "other" && row.customType
+              ? `other: ${row.customType}`
+              : row.unitType,
             row.parent ?? "",
             row.categories,
             row.status,
@@ -704,6 +700,7 @@ export class OrganizationService {
     } = await this.db.execute<{ units: unknown[]; count: number }>(sql`
       with visible as (
         select u.id, u.name, u.code, u.short_name as "shortName", u.unit_type as "unitType",
+          u.custom_type as "customType",
           u.parent_id as "parentId", u.description, u.applicable_categories as "applicableCategories",
           u.archived_at as "archivedAt", u.revision,
           (select count(*)::int from ${organizationalUnit} child where child.parent_id = u.id
@@ -748,6 +745,7 @@ export class OrganizationService {
       code: string;
       shortName: string;
       unitType: string;
+      customType: string | null;
       parentId: string | null;
       parentName: string | null;
       description: string;
@@ -760,6 +758,7 @@ export class OrganizationService {
       activeAffiliations: number;
     }>(sql`
       select u.id, u.name, u.code, u.short_name as "shortName", u.unit_type as "unitType",
+        u.custom_type as "customType",
         u.parent_id as "parentId", parent.name as "parentName", u.description,
         to_jsonb(u.applicable_categories) as "applicableCategories",
         to_jsonb(u.archived_at) #>> '{}' as "archivedAt", u.revision,
@@ -1009,6 +1008,12 @@ export class OrganizationService {
         const shortName = input.shortName.trim();
         if (!name || !shortName)
           throw new BadRequestException("Enter a name and short name.");
+        const customType =
+          input.unitType === "other" ? (input.customType ?? "").trim() : null;
+        if (input.unitType === "other" && !customType)
+          throw new BadRequestException(
+            "Specify the organizational unit type.",
+          );
         const [existing] = id
           ? await tx
               .select()
@@ -1122,7 +1127,7 @@ export class OrganizationService {
           rows: [ambiguous],
         } = await tx.execute<{ exists: boolean }>(sql`
           select exists(select 1 from ${universityIdRule} rule
-            where rule.active and rule.organization_type = ${input.unitType}
+            where rule.active and rule.organization_type is not null
               and rule.category = any(ARRAY[${sql.join(
                 input.applicableCategories.map((category) => sql`${category}`),
                 sql`,`,
@@ -1146,6 +1151,7 @@ export class OrganizationService {
           ...input,
           name,
           shortName,
+          customType,
           parentId: input.parentId ?? null,
           updatedBy: authority.actor.accountId,
           updatedAt: new Date(),

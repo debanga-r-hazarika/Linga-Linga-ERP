@@ -35,7 +35,67 @@ export type BulkSelection =
   | { mode: "filtered"; filters: BulkFilters; excluded?: string[] }
   | { mode: "all" };
 
+export type BulkWard = {
+  reference: string;
+  kind: "parent" | "guardian";
+  expiresAt?: string;
+};
+
+export type LifecycleReason =
+  "operator_request" | "institutional_change" | "access_review";
+
+export type BulkFormFieldPreference = {
+  field: string;
+  hidden: boolean;
+  defaultValue: string;
+  section?: import("./index.js").IdentityProfileSection;
+};
+
+export type BulkOnboardingForm = {
+  category: IdentityCategory;
+  revision: string;
+  fields: BulkFormFieldPreference[];
+  canConfigure: boolean;
+};
+
+export type BulkImportMapping = {
+  columns?: number[];
+  transforms?: import("./index.js").BulkTextTransform[];
+  wards?: number[];
+  existingPerson?: number;
+  attributes: Record<string, number>;
+  profile: Record<string, number>;
+  overrides: Record<string, number>;
+  reset?: number;
+  headerRow: number;
+  delimiter: string;
+};
+
+export type BulkImportMappingTemplate = {
+  id: string;
+  name: string;
+  revision: string;
+  mapping: BulkImportMapping;
+};
+
+export type BulkGrantConfiguration = {
+  profileId: string;
+  scope: string;
+  startsAt?: string;
+  expiresAt?: string;
+};
+
 export type BulkSettings = {
+  grants?: BulkGrantConfiguration[];
+  additionalUnitCodes?: string[];
+  reportingReference?: string;
+  revokeAllDirect?: boolean;
+  formRevision?: string;
+  studioReview?: boolean;
+  reviewRevision?: string;
+  processingStartedAt?: string;
+  combinedLifecycle?: "suspend" | "reactivate" | "deactivate";
+  reasonCode?: LifecycleReason;
   operation: BulkOperation;
   category?: IdentityCategory;
   profileId?: string;
@@ -43,6 +103,7 @@ export type BulkSettings = {
   organizationCode?: string;
   originalYear?: number;
   commonProfile?: Record<string, string>;
+  wards?: BulkWard[];
   removeProfileId?: string;
   scope?: string;
   startsAt?: string;
@@ -57,6 +118,8 @@ export type BulkBatch = {
   status: BulkStatus;
   source: string;
   initiator: string;
+  reviewRevision?: string;
+  processingStartedAt?: string;
   createdAt: string;
   completedAt?: string;
   expiresAt: string;
@@ -83,6 +146,7 @@ export type BulkRow = {
   code?: string;
   message?: string;
   canInspectImpact?: boolean;
+  canCorrect?: boolean;
 };
 
 export type BulkAccessImpact = {
@@ -101,6 +165,7 @@ export type BulkAccessImpact = {
 export type BulkPage<T> = { items: T[]; page: number; total: number };
 export type BulkCapabilities = {
   operations: BulkOperation[];
+  targetCategories?: Partial<Record<BulkOperation, IdentityCategory[]>>;
   exportDirectory: boolean;
   institutionMonitoring: boolean;
 };

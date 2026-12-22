@@ -231,8 +231,10 @@ try {
   });
   await axe(page, "Bulk Dashboard");
 
-  await page.getByRole("button", { name: "Start New Operation" }).click();
-  await page.getByRole("dialog", { name: "Start New Operation" }).waitFor();
+  await page.goto(fixture.origin + "/iam/bulk/new/create");
+  await page
+    .getByRole("heading", { name: "Create Users", exact: true })
+    .waitFor();
   await page.screenshot({
     path: resolve(".tools/stage-02.7/03-bulk-builder.png"),
   });

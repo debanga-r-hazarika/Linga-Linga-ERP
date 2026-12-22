@@ -183,12 +183,12 @@ try {
   await page.getByRole("table", { name: "Accounts", exact: true }).waitFor();
   const searchStarted = performance.now();
   await page
-    .getByLabel("Name, username or institutional ID", { exact: true })
+    .getByLabel("Name, username, ID, or email", { exact: true })
     .fill("access-holder");
   const user = page.getByRole("link", { name: "Ananya Rao", exact: true });
   await page.getByText("1 account", { exact: true }).waitFor();
   const searchMs = [performance.now() - searchStarted];
-  const accountSearch = page.getByLabel("Name, username or institutional ID", {
+  const accountSearch = page.getByLabel("Name, username, ID, or email", {
     exact: true,
   });
   for (let sample = 0; sample < 4; sample++) {
@@ -279,7 +279,7 @@ try {
     .click();
   assert.equal(
     await page
-      .getByLabel("Name, username or institutional ID", { exact: true })
+      .getByLabel("Name, username, ID, or email", { exact: true })
       .inputValue(),
     "access-holder",
   );
@@ -335,8 +335,8 @@ try {
   step = "bulk shared-password warning and deletion evidence";
   const samePassword = randomUUID();
   async function reviewWorkbook(name, count) {
-    await button(page, "Start New Operation").click();
-    const dialog = page.getByRole("dialog", { name: "Start New Operation" });
+    await page.goto(fixture.origin + "/iam/bulk/new/create");
+    const dialog = page.locator(".snow-form-page");
     await dialog
       .getByLabel("Identity category", { exact: true })
       .selectOption("student");
@@ -359,12 +359,12 @@ try {
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       buffer: Buffer.from(await book.xlsx.writeBuffer()),
     });
-    await button(dialog, "Review Records").click();
+    await button(dialog, "Review Records").first().click();
     await heading(page, "Review Records").waitFor();
     return new URL(page.url()).pathname.split("/").at(-1);
   }
   await nav(page, "Bulk Management").click();
-  await button(page, "Start New Operation").waitFor();
+  await heading(page, "Bulk Management").waitFor();
   await screenshot(page, "15-bulk-operations");
   const completed = await reviewWorkbook("shared-check", 2);
   await page
@@ -379,7 +379,7 @@ try {
   const checkboxes = confirmation.getByRole("checkbox");
   for (const item of await checkboxes.all()) await item.check();
   await button(confirmation, "Start Processing").click();
-  await heading(page, "Completed").waitFor();
+  await page.getByText("Completed", { exact: true }).first().waitFor();
   const completedEvidence = checked(
     await api("GET", "bulk/batches/" + completed, admin),
     200,
