@@ -1,4 +1,4 @@
-Set-StrictMode -Version Latest
+﻿Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $backupDir = Split-Path -Path $PSScriptRoot -Parent
@@ -28,8 +28,8 @@ Write-Host "Running Offline Backup & Restore Framework Tests..." -ForegroundColo
 $utc = [datetime]::SpecifyKind([datetime]"2026-12-16T01:30:45", [DateTimeKind]::Utc)
 $tName = New-BackupName -BackupType "TEMPLATE" -UtcNow $utc -GitRef "a1b2c3d"
 $fName = New-BackupName -BackupType "FULL" -UtcNow $utc -GitRef "a1b2c3d"
-Assert-True ($tName -match '^THE-GREAT-ERP_TEMPLATE_2026-12-16_01-30-45_UTC_a1b2c3d_\d{3}-[0-9a-f]{4}$') "Template backup naming convention: $tName"
-Assert-True ($fName -match '^THE-GREAT-ERP_FULL_2026-12-16_01-30-45_UTC_a1b2c3d_\d{3}-[0-9a-f]{4}$') "Full backup naming convention: $fName"
+Assert-True ($tName -match '^THE-UNIVERSITY-ERP_TEMPLATE_2026-12-16_01-30-45_UTC_a1b2c3d_\d{3}-[0-9a-f]{4}$') "Template backup naming convention: $tName"
+Assert-True ($fName -match '^THE-UNIVERSITY-ERP_FULL_2026-12-16_01-30-45_UTC_a1b2c3d_\d{3}-[0-9a-f]{4}$') "Full backup naming convention: $fName"
 
 # 2. Secret redaction
 $rawLog = "Connecting to postgresql://admin:SuperSecretPass@127.0.0.1:5432/db with BETTER_AUTH_SECRET=abc123456"
@@ -54,7 +54,7 @@ $recRes = Invoke-ProcessClean -FilePath $pwsh -Arguments @(
 Assert-True ($recRes.ExitCode -eq 3) "BACKUP.ps1 blocks recursive backup inside repository (exit code $($recRes.ExitCode))"
 
 # 5. End-to-end Master Template Backup & Clean-Directory Restore (with spaces in path)
-$testWork = Join-Path ([System.IO.Path]::GetTempPath()) ("Great ERP Test Space " + [guid]::NewGuid().ToString("N").Substring(0, 6))
+$testWork = Join-Path ([System.IO.Path]::GetTempPath()) ("University ERP Test Space " + [guid]::NewGuid().ToString("N").Substring(0, 6))
 $testBackupDest = Join-Path $testWork "External Drive Sim"
 $testRestoreDest = Join-Path $testWork "Restored Template"
 New-Item -ItemType Directory -Path $testBackupDest -Force | Out-Null
